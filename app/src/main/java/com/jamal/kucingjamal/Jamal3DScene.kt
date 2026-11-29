@@ -84,7 +84,17 @@ private class Jamal3DController(private val context: Context) {
     private var roomAsset: FilamentAsset? = null
     private var catAsset: FilamentAsset? = null
     private val clipIndexByName = mutableMapOf<String, Int>()
+    private val clipNameByIndex = mutableMapOf<Int, String>()
     private val clipDurationByIndex = mutableMapOf<Int, Float>()
+
+    // Stabilizer posisi agar animasi tidak bikin karakter kabur/menjauh
+    private val catBaseRootMat = FloatArray(16)
+    private val adjustedRootMat = FloatArray(16)
+    private val tmpWorldMat = FloatArray(16)
+    private var trackedBoneEntity: Int = 0
+    private var refWorldX: Float = 0f
+    private var refWorldY: Float = 0f
+    private var refWorldZ: Float = 0f
 
     private var isActive = false
     private var isDestroyed = false
@@ -97,11 +107,11 @@ private class Jamal3DController(private val context: Context) {
     private var currentClipLoops = true
     private var clipQueue = ArrayDeque<Pair<Int, Boolean>>()
 
-    // Cross-fade halus antar klip
+    // Cross-fade cepat & responsif antar klip
     private var prevClipIndex = -1
     private var prevClipTime = 0f
     private var fadeElapsed = 0f
-    private val fadeDuration = 0.22f
+    private val fadeDuration = 0.12f
 
     var idleClipName: String = "breathingL"
         set(value) {
@@ -113,6 +123,7 @@ private class Jamal3DController(private val context: Context) {
         }
 
     var speedMultiplier: Float = 1.0f
+    var speechAmplitudeProvider: () -> Float = { 0f }
     var onOneShotCompleted: (() -> Unit)? = null
 
     private var isOneShotRunning = false
@@ -173,7 +184,7 @@ private class Jamal3DController(private val context: Context) {
                 if (width <= 0 || height <= 0) return
                 view.viewport = Viewport(0, 0, width, height)
                 val aspect = width.toDouble() / height.toDouble()
-                camera.setProjection(42.0, aspect, 0.05, 80.0, Camera.Fov.VERTICAL)
+                camera.setProjection(46.0, aspect, 0.05, 80.0, Camera.Fov.VERTICAL)
             }
         }
     }
@@ -184,28 +195,25 @@ private class Jamal3DController(private val context: Context) {
             .build(engine)
         scene.skybox = skybox
 
-        // Ambient IBL merata agar material PBR kamar & bulu kucing tampil cerah
         indirectLight = IndirectLight.Builder()
-            .irradiance(1, floatArrayOf(0.92f, 0.92f, 0.95f))
-            .intensity(34_000f)
+            .irradiance(1, floatArrayOf(0.94f, 0.94f, 0.97f))
+            .intensity(36_000f)
             .build(engine)
         scene.indirectLight = indirectLight
 
-        // Lampu utama hangat dari depan-atas
         keyLightEntity = EntityManager.get().create()
         LightManager.Builder(LightManager.Type.DIRECTIONAL)
             .color(1.0f, 0.97f, 0.92f)
-            .intensity(92_000f)
-            .direction(-0.28f, -0.68f, -0.68f)
+            .intensity(94_000f)
+            .direction(-0.26f, -0.64f, -0.72f)
             .castShadows(false)
             .build(engine, keyLightEntity)
         scene.addEntity(keyLightEntity)
 
-        // Lampu pengisi lembut dari sisi kanan-bawah
         fillLightEntity = EntityManager.get().create()
         LightManager.Builder(LightManager.Type.DIRECTIONAL)
-            .color(0.86f, 0.92f, 1.0f)
-            .intensity(36_000f)
+            .color(0.88f, 0.93f, 1.0f)
+            .intensity(38_000f)
             .direction(0.55f, 0.25f, -0.80f)
             .castShadows(false)
             .build(engine, fillLightEntity)
@@ -222,10 +230,10 @@ private class Jamal3DController(private val context: Context) {
             }
     }.getOrNull()
 
-    private fun applyPreTransform(entity: Int, scale: Float, tx: Float, ty: Float, tz: Float) {
+    private fun applyPreTransform(entity: Int, scale: Float, tx: Float, ty: Float, tz: Float): FloatArray? {
         val tm = engine.transformManager
         val inst = tm.getInstance(entity)
-        if (inst == 0) return
+        if (inst == 0) return null
 
         val orig = FloatArray(16)
         tm.getTransform(inst, orig)
@@ -239,6 +247,7 @@ private class Jamal3DController(private val context: Context) {
         val combined = FloatArray(16)
         Matrix.multiplyMM(combined, 0, xform, 0, orig, 0)
         tm.setTransform(inst, combined)
+        return combined
     }
 
     private fun loadRoomAsset() {
@@ -247,7 +256,6 @@ private class Jamal3DController(private val context: Context) {
         resourceLoader.loadResources(asset)
         asset.releaseSourceData()
 
-        // Normalisasi skala ruangan jika root FBX masih berskala cm (0.01)
         val tm = engine.transformManager
         val wallsEntity = asset.getFirstEntityByName("Walls")
         var roomScale = 1f
@@ -270,7 +278,12 @@ private class Jamal3DController(private val context: Context) {
             applyPreTransform(asset.root, roomScale, 0f, 0f, 0f)
         }
 
-        // Sembunyikan bidang bantu Navmesh / Plane / SkyBox transparan agar tampilan bersih
+        // Geser gitar & amplifier ke sisi kiri belakang agar tidak menutupi badan Jamal
+        val ampEntity = asset.getFirstEntityByName("Furniture-TomDefault-Amplifier")
+        if (ampEntity != 0) {
+            applyPreTransform(ampEntity, 1f, -1.05f, 0f, -1.45f)
+        }
+
         val hiddenTokens = listOf("navmesh", "carnextpos", "plane", "skybox")
         for (entity in asset.entities) {
             val name = asset.getName(entity)?.lowercase().orEmpty()
@@ -282,32 +295,93 @@ private class Jamal3DController(private val context: Context) {
         roomAsset = asset
     }
 
+    private fun detectTrackedBone(asset: FilamentAsset, baseClipIdx: Int): Int {
+        val tm = engine.transformManager
+        val animator = asset.instance.animator
+        if (animator.animationCount == 0) return asset.root
+
+        animator.applyAnimation(baseClipIdx, 0f)
+        animator.updateBoneMatrices()
+
+        val refPos = HashMap<Int, FloatArray>()
+        val mat = FloatArray(16)
+        for (e in asset.entities) {
+            val inst = tm.getInstance(e)
+            if (inst != 0) {
+                tm.getWorldTransform(inst, mat)
+                refPos[e] = floatArrayOf(mat[12], mat[13], mat[14])
+            }
+        }
+
+        val preferred = listOf("pelvis", "hips", "hip", "c_root", "root", "spine")
+        for (token in preferred) {
+            val found = asset.entities.firstOrNull { e ->
+                e != asset.root &&
+                    refPos.containsKey(e) &&
+                    (asset.getName(e)?.lowercase()?.contains(token) == true)
+            }
+            if (found != null) return found
+        }
+
+        val probeIdx = clipIndexByName["standlegpokelfl"]
+            ?: clipIndexByName["headpokefalll"]
+            ?: ((baseClipIdx + 1) % animator.animationCount)
+        val probeDur = clipDurationByIndex[probeIdx] ?: 1.0f
+        animator.applyAnimation(probeIdx, probeDur * 0.4f)
+        animator.updateBoneMatrices()
+
+        var bestEntity = asset.root
+        var bestDist = -1f
+        for ((e, base) in refPos) {
+            if (e == asset.root) continue
+            val inst = tm.getInstance(e)
+            if (inst != 0) {
+                tm.getWorldTransform(inst, mat)
+                val dx = mat[12] - base[0]
+                val dz = mat[14] - base[2]
+                val distSq = dx * dx + dz * dz
+                if (distSq > bestDist) {
+                    bestDist = distSq
+                    bestEntity = e
+                }
+            }
+        }
+        return bestEntity
+    }
+
     private fun loadCatAsset() {
         val buf = readAssetBuffer("models/jamal_3d.glb") ?: return
         val asset = assetLoader.createAsset(buf) ?: return
         resourceLoader.loadResources(asset)
         asset.releaseSourceData()
 
-        // Normalisasi tinggi karakter menjadi ~1.48 meter tepat di atas karpet kamar
+        // Skala ideal 1.05m tepat di tengah karpet agar kepala & kaki tampil penuh
         val box = asset.boundingBox
         val center = box.center
         val half = box.halfExtent
         val height = (half[1] * 2f).coerceAtLeast(0.001f)
-        val scale = 1.48f / height
+        val scale = 1.05f / height
         val minY = center[1] - half[1]
         val tx = -center[0] * scale
         val ty = -minY * scale + 0.02f
-        val tz = -center[2] * scale + 0.24f
+        val tz = -center[2] * scale + 0.15f
 
-        applyPreTransform(asset.root, scale, tx, ty, tz)
+        val baseMat = applyPreTransform(asset.root, scale, tx, ty, tz)
+        if (baseMat != null) {
+            System.arraycopy(baseMat, 0, catBaseRootMat, 0, 16)
+        } else {
+            Matrix.setIdentityM(catBaseRootMat, 0)
+        }
         scene.addEntities(asset.entities)
 
         val animator = asset.instance.animator
         clipIndexByName.clear()
+        clipNameByIndex.clear()
         clipDurationByIndex.clear()
         for (i in 0 until animator.animationCount) {
             val name = animator.getAnimationName(i)
             clipIndexByName[name.lowercase()] = i
+            clipNameByIndex[i] = name
             clipDurationByIndex[i] = animator.getAnimationDuration(i).coerceAtLeast(0.15f)
         }
 
@@ -315,9 +389,18 @@ private class Jamal3DController(private val context: Context) {
         currentClipIndex = resolveClip(idleClipName)
         currentClipTime = 0f
         currentClipLoops = true
+
         if (animator.animationCount > 0) {
+            trackedBoneEntity = detectTrackedBone(asset, currentClipIndex)
             animator.applyAnimation(currentClipIndex, 0f)
             animator.updateBoneMatrices()
+            val trackedInst = engine.transformManager.getInstance(trackedBoneEntity)
+            if (trackedInst != 0) {
+                engine.transformManager.getWorldTransform(trackedInst, tmpWorldMat)
+                refWorldX = tmpWorldMat[12]
+                refWorldY = tmpWorldMat[13]
+                refWorldZ = tmpWorldMat[14]
+            }
         }
     }
 
@@ -361,6 +444,30 @@ private class Jamal3DController(private val context: Context) {
         switchToClip(first.first, loop = first.second)
     }
 
+    private fun stabilizeRootPosition(asset: FilamentAsset) {
+        val tm = engine.transformManager
+        val rootInst = tm.getInstance(asset.root)
+        val trackedInst = tm.getInstance(trackedBoneEntity)
+        if (rootInst == 0 || trackedInst == 0) return
+
+        tm.setTransform(rootInst, catBaseRootMat)
+        tm.getWorldTransform(trackedInst, tmpWorldMat)
+
+        val dx = tmpWorldMat[12] - refWorldX
+        val dy = tmpWorldMat[13] - refWorldY
+        val dz = tmpWorldMat[14] - refWorldZ
+
+        val clampedDx = dx.coerceIn(-0.06f, 0.06f)
+        val clampedDy = dy.coerceIn(-0.24f, 0.25f)
+        val clampedDz = dz.coerceIn(-0.06f, 0.06f)
+
+        System.arraycopy(catBaseRootMat, 0, adjustedRootMat, 0, 16)
+        adjustedRootMat[12] += (clampedDx - dx)
+        adjustedRootMat[13] += (clampedDy - dy)
+        adjustedRootMat[14] += (clampedDz - dz)
+        tm.setTransform(rootInst, adjustedRootMat)
+    }
+
     private fun renderFrame(frameTimeNanos: Long) {
         val sc = swapChain ?: return
         val dt = if (lastFrameNanos == 0L) {
@@ -371,19 +478,31 @@ private class Jamal3DController(private val context: Context) {
         lastFrameNanos = frameTimeNanos
         totalElapsedSec += dt
 
-        // Gerak kamera napas halus agar ruangan 3D terasa hidup
-        val swayX = sin(totalElapsedSec * 0.45f) * 0.045
-        val swayY = sin(totalElapsedSec * 0.30f) * 0.015
+        // Framing kamera pas seluruh badan di tengah kamar dengan sedikit gerak napas
+        val swayX = sin(totalElapsedSec * 0.45f) * 0.035
+        val swayY = sin(totalElapsedSec * 0.30f) * 0.012
         camera.lookAt(
-            swayX, 1.02 + swayY, 2.55,
-            0.0, 0.80, 0.20,
+            swayX, 0.78 + swayY, 2.52,
+            0.0, 0.56, 0.15,
             0.0, 1.0, 0.0
         )
 
-        val animator = catAsset?.instance?.animator
-        if (animator != null && animator.animationCount > 0) {
-            val scaledDt = dt * speedMultiplier.coerceIn(0.6f, 1.8f)
-            currentClipTime += scaledDt
+        val asset = catAsset
+        val animator = asset?.instance?.animator
+        if (asset != null && animator != null && animator.animationCount > 0) {
+            val clipName = clipNameByIndex[currentClipIndex].orEmpty()
+            val isTalkClip = clipName.startsWith("talk", ignoreCase = true)
+
+            val baseSpeed = speedMultiplier.coerceIn(0.75f, 1.50f)
+            val effectiveSpeed = if (isTalkClip) {
+                val amp = speechAmplitudeProvider().coerceIn(0f, 1f)
+                val talkBoost = if (amp > 0.035f) 2.5f + amp * 2.1f else 0.35f
+                baseSpeed * talkBoost
+            } else {
+                baseSpeed * 1.15f
+            }
+
+            currentClipTime += dt * effectiveSpeed
             val dur = clipDurationByIndex[currentClipIndex] ?: 1.5f
 
             if (currentClipLoops) {
@@ -419,6 +538,7 @@ private class Jamal3DController(private val context: Context) {
                 }
             }
 
+            stabilizeRootPosition(asset)
             animator.updateBoneMatrices()
         }
 
@@ -502,6 +622,7 @@ fun Jamal3DViewport(
     idleClipName: String,
     playRequest: AnimPlayRequest,
     speedMultiplier: Float,
+    speechAmplitudeProvider: () -> Float,
     onOneShotDone: () -> Unit,
     modifier: Modifier = Modifier
 ) {
@@ -517,6 +638,9 @@ fun Jamal3DViewport(
     }
     LaunchedEffect(playRequest) {
         controller.applyRequest(playRequest)
+    }
+    LaunchedEffect(speechAmplitudeProvider) {
+        controller.speechAmplitudeProvider = speechAmplitudeProvider
     }
     LaunchedEffect(onOneShotDone) {
         controller.onOneShotCompleted = onOneShotDone

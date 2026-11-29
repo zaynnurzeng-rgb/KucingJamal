@@ -109,14 +109,14 @@ enum class JamalAnim3D(
     EYE_ROLL(listOf("reactionEyeRollA"), "angry.wav"),
     SIGH(listOf("reactionSighsA")),
     SHRUG(listOf("shoulderShrugL")),
-    TAIL_POKE(listOf("tailPokeL"), "cymbal.wav"),
+    TAIL_POKE(listOf("shakesHeadAH"), "cymbal.wav"),
     ANGRY(listOf("shakesHeadAD"), "angry.wav"),
     HAPPY_PURR(listOf("swipePurrsL"), "purr.wav"),
     KNOCKOUT_1(listOf("headPokeFallL", "headPokeRecoverL"), "slap1.wav"),
     KNOCKOUT_2(listOf("headPokeFall2L", "headPokeRecoverL"), "slap1.wav"),
     STOMACH(listOf("bellyPokeL"), "p_belly1.wav"),
-    FOOT_LEFT(listOf("standLegPokeLfL"), "p_foot3.wav"),
-    FOOT_RIGHT(listOf("standLegPokeRtL"), "p_foot4.wav"),
+    FOOT_LEFT(listOf("lfLegPokeL"), "p_foot3.wav"),
+    FOOT_RIGHT(listOf("rtLegPokeL"), "p_foot4.wav"),
     YAWN(listOf("yawnA"), "p_yawn2_11a.wav"),
     WHISTLE(listOf("reactionWhistleA")),
     BLINK(listOf("blinkAD"))
@@ -245,8 +245,7 @@ fun KucingJamalScreen() {
 
     val dynamicIdleClip = remember(petStatus) {
         when {
-            petStatus.hunger <= 30 -> "hungryL"
-            petStatus.mood <= 30 -> "sleepyL"
+            petStatus.hunger <= 25 -> "hungryL"
             petStatus.mood >= 80 -> "happyL"
             else -> "breathingL"
         }
@@ -308,11 +307,7 @@ fun KucingJamalScreen() {
         trigger3DClips(listOf(dynamicIdleClip), loopLast = true)
     }
 
-    fun currentTalkClip(): String = when {
-        petStatus.mood >= 75 -> "talkAH"
-        petStatus.mood <= 35 -> "talkAS"
-        else -> "talkAD"
-    }
+    fun currentTalkClip(): String = if (petStatus.mood >= 75) "talkAH" else "talkAD"
 
     LaunchedEffect(messages) {
         withContext(Dispatchers.IO) {
@@ -394,16 +389,12 @@ fun KucingJamalScreen() {
                 audioPlayer.play(pcm)
                 isSpeaking = false
                 markActive()
-                if (forceTalkAnim) {
-                    returnToIdle3D()
-                }
+                returnToIdle3D()
                 onDone?.invoke()
             }.onFailure { err ->
                 isSpeaking = false
                 ttsErrorBanner = "Suara Gemini gagal: ${err.message?.take(140)}"
-                if (forceTalkAnim) {
-                    returnToIdle3D()
-                }
+                returnToIdle3D()
                 onDone?.invoke()
             }
         }
@@ -711,6 +702,7 @@ fun KucingJamalScreen() {
             idleClipName = dynamicIdleClip,
             playRequest = animPlayRequest,
             speedMultiplier = animSpeedMultiplier,
+            speechAmplitudeProvider = { audioPlayer.currentAmplitude },
             onOneShotDone = {
                 scope.launch {
                     markActive()
@@ -743,7 +735,7 @@ fun KucingJamalScreen() {
                                     val nx = startPos.x / size.width.toFloat()
                                     val ny = startPos.y / size.height.toFloat()
                                     when {
-                                        ny in 0.16f..0.46f -> {
+                                        ny in 0.22f..0.48f -> {
                                             val fallAnim = if ((0..1).random() == 0) {
                                                 JamalAnim3D.KNOCKOUT_1
                                             } else {
@@ -755,17 +747,17 @@ fun KucingJamalScreen() {
                                                 deltaMood = -18
                                             )
                                         }
-                                        ny in 0.46f..0.68f -> playAnim3D(
+                                        ny in 0.48f..0.66f -> playAnim3D(
                                             JamalAnim3D.STOMACH,
                                             "Ih apaan sih colek-colek perut!",
                                             deltaMood = -6
                                         )
-                                        ny > 0.68f && nx < 0.5f -> playAnim3D(
+                                        ny in 0.66f..0.85f && nx < 0.5f -> playAnim3D(
                                             JamalAnim3D.FOOT_RIGHT,
                                             "Aw! Kaki kanan gue sakit tau!",
                                             deltaMood = -8
                                         )
-                                        ny > 0.68f && nx >= 0.5f -> playAnim3D(
+                                        ny in 0.66f..0.85f && nx >= 0.5f -> playAnim3D(
                                             JamalAnim3D.FOOT_LEFT,
                                             "Heh! Jangan injek kaki kiri!",
                                             deltaMood = -8
@@ -782,7 +774,7 @@ fun KucingJamalScreen() {
 
                             if (!petTriggered && totalDrag > maxOf(touchSlop * 2.5f, 55f)) {
                                 val ny = startPos.y / size.height.toFloat()
-                                if (ny in 0.16f..0.68f) {
+                                if (ny in 0.22f..0.68f) {
                                     petTriggered = true
                                     playAnim3D(
                                         JamalAnim3D.HAPPY_PURR,

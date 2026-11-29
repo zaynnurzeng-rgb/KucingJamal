@@ -735,6 +735,10 @@ class PcmAudioPlayer {
     @Volatile
     private var currentTrack: AudioTrack? = null
 
+    @Volatile
+    var currentAmplitude: Float = 0f
+        private set
+
     suspend fun play(pcm24kMono16Bit: ByteArray) = withContext(Dispatchers.IO) {
         stop()
         if (pcm24kMono16Bit.isEmpty()) return@withContext
@@ -767,19 +771,37 @@ class PcmAudioPlayer {
         try {
             track.play()
             var offset = 0
-            val chunk = 4096
+            val chunk = 1024
             while (isActive && offset < pcm24kMono16Bit.size && currentTrack === track) {
                 val len = minOf(chunk, pcm24kMono16Bit.size - offset)
+                var sumSq = 0.0
+                var samples = 0
+                var i = offset
+                val end = offset + len - 1
+                while (i < end) {
+                    val lo = pcm24kMono16Bit[i].toInt() and 0xFF
+                    val hi = pcm24kMono16Bit[i + 1].toInt()
+                    val s = (hi shl 8) or lo
+                    sumSq += s.toDouble() * s.toDouble()
+                    samples++
+                    i += 2
+                }
+                if (samples > 0) {
+                    val rms = kotlin.math.sqrt(sumSq / samples).toFloat()
+                    currentAmplitude = (rms / 6500f).coerceIn(0f, 1f)
+                }
                 val written = track.write(pcm24kMono16Bit, offset, len)
                 if (written <= 0) break
                 offset += written
             }
+            currentAmplitude = 0f
             if (isActive && currentTrack === track) {
                 track.stop()
                 delay(220L)
             }
         } catch (_: Exception) {
         } finally {
+            currentAmplitude = 0f
             runCatching {
                 track.pause()
                 track.flush()
@@ -790,6 +812,7 @@ class PcmAudioPlayer {
     }
 
     fun stop() {
+        currentAmplitude = 0f
         val t = currentTrack
         currentTrack = null
         runCatching {
