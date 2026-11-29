@@ -1253,9 +1253,10 @@ fun KucingJamalScreen() {
         }
     }
 
-    // Panel Chat & Tutor PR
+    // Panel Chat & Tutor PR (Langsung terbuka penuh + bar ketik di atas agar tidak perlu scroll)
     if (showChat) {
         val listState = rememberLazyListState()
+        val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
         LaunchedEffect(messages.size, showChat) {
             if (messages.isNotEmpty()) {
                 listState.animateScrollToItem(messages.lastIndex)
@@ -1264,14 +1265,17 @@ fun KucingJamalScreen() {
 
         ModalBottomSheet(
             onDismissRequest = { showChat = false },
+            sheetState = sheetState,
             containerColor = GamePalette.Cream,
             dragHandle = null
         ) {
             Column(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .fillMaxHeight(0.82f)
+                    .fillMaxHeight(0.86f)
+                    .imePadding()
             ) {
+                // Header Panel Obrolan
                 Row(
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.SpaceBetween,
@@ -1355,11 +1359,87 @@ fun KucingJamalScreen() {
                     }
                 }
 
+                // Bar Input Chat dipindah ke ATAS (langsung siap ketik tanpa perlu scroll)
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .background(GamePalette.CreamDark.copy(alpha = 0.35f))
+                        .padding(horizontal = 14.dp, vertical = 10.dp)
+                ) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        OutlinedTextField(
+                            value = chatInput,
+                            onValueChange = { chatInput = it },
+                            placeholder = { Text("Tanya PR atau ajak ngobrol...", fontSize = 14.sp) },
+                            singleLine = true,
+                            colors = fieldColors,
+                            shape = RoundedCornerShape(16.dp),
+                            modifier = Modifier.weight(1f)
+                        )
+                        Spacer(Modifier.width(8.dp))
+                        GameVectorCircleButton(
+                            icon = Icons.AutoMirrored.Filled.Send,
+                            bgColor = if (!isBusy && chatInput.isNotBlank()) GamePalette.GreenBtn else Color(0xFFB5ADA2),
+                            shadowColor = if (!isBusy && chatInput.isNotBlank()) GamePalette.GreenBtnShadow else Color(0xFF948C82),
+                            contentDescription = "Kirim",
+                            size = 48.dp,
+                            iconSize = 21.dp
+                        ) {
+                            if (!isBusy && chatInput.isNotBlank()) {
+                                val txt = chatInput.trim()
+                                chatInput = ""
+                                sendToJamal(txt)
+                            }
+                        }
+                    }
+
+                    if (messages.size > 1 && !isBusy) {
+                        Spacer(Modifier.height(8.dp))
+                        Row(
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .horizontalScroll(rememberScrollState())
+                        ) {
+                            GamePillButton(
+                                text = "Jelaskan Lebih Simpel",
+                                icon = Icons.Filled.AutoAwesome,
+                                bgColor = GamePalette.Orange,
+                                shadowColor = GamePalette.OrangeShadow,
+                                fontSize = 11.sp
+                            ) {
+                                sendToJamal(
+                                    prompt = "Jelaskan jawaban terakhirmu tadi dengan bahasa yang jauh lebih simpel, singkat, dan langkah mudah dipahami.",
+                                    displayPrompt = "Jelaskan lebih simpel dong!"
+                                )
+                            }
+                            GamePillButton(
+                                text = "Bikin 1 Soal Latihan",
+                                icon = Icons.Filled.Quiz,
+                                bgColor = GamePalette.Purple,
+                                shadowColor = GamePalette.PurpleShadow,
+                                fontSize = 11.sp
+                            ) {
+                                sendToJamal(
+                                    prompt = "Buatkan 1 soal latihan baru yang mirip dengan topik terakhir tadi untuk aku kerjakan. Jangan langsung kasih jawabannya dulu, tunggu aku jawab.",
+                                    displayPrompt = "Bikinin 1 soal latihan mirip tadi!"
+                                )
+                            }
+                        }
+                    }
+                }
+
+                // Daftar Pesan Obrolan
                 LazyColumn(
                     state = listState,
-                    contentPadding = PaddingValues(14.dp),
+                    contentPadding = PaddingValues(start = 14.dp, end = 14.dp, top = 12.dp, bottom = 24.dp),
                     verticalArrangement = Arrangement.spacedBy(10.dp),
-                    modifier = Modifier.weight(1f)
+                    modifier = Modifier
+                        .weight(1f)
+                        .navigationBarsPadding()
                 ) {
                     items(messages) { msg ->
                         val isUser = msg.role == "user"
@@ -1443,74 +1523,6 @@ fun KucingJamalScreen() {
                                     }
                                 }
                             }
-                        }
-                    }
-                }
-
-                if (messages.size > 1 && !isBusy) {
-                    Row(
-                        horizontalArrangement = Arrangement.spacedBy(8.dp),
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .horizontalScroll(rememberScrollState())
-                            .padding(horizontal = 14.dp, vertical = 4.dp)
-                    ) {
-                        GamePillButton(
-                            text = "Jelaskan Lebih Simpel",
-                            icon = Icons.Filled.AutoAwesome,
-                            bgColor = GamePalette.Orange,
-                            shadowColor = GamePalette.OrangeShadow,
-                            fontSize = 11.sp
-                        ) {
-                            sendToJamal(
-                                prompt = "Jelaskan jawaban terakhirmu tadi dengan bahasa yang jauh lebih simpel, singkat, dan langkah mudah dipahami.",
-                                displayPrompt = "Jelaskan lebih simpel dong!"
-                            )
-                        }
-                        GamePillButton(
-                            text = "Bikin 1 Soal Latihan",
-                            icon = Icons.Filled.Quiz,
-                            bgColor = GamePalette.Purple,
-                            shadowColor = GamePalette.PurpleShadow,
-                            fontSize = 11.sp
-                        ) {
-                            sendToJamal(
-                                prompt = "Buatkan 1 soal latihan baru yang mirip dengan topik terakhir tadi untuk aku kerjakan. Jangan langsung kasih jawabannya dulu, tunggu aku jawab.",
-                                displayPrompt = "Bikinin 1 soal latihan mirip tadi!"
-                            )
-                        }
-                    }
-                }
-
-                Row(
-                    verticalAlignment = Alignment.CenterVertically,
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .navigationBarsPadding()
-                        .padding(horizontal = 14.dp, vertical = 10.dp)
-                ) {
-                    OutlinedTextField(
-                        value = chatInput,
-                        onValueChange = { chatInput = it },
-                        placeholder = { Text("Tanya PR atau ajak ngobrol...", fontSize = 14.sp) },
-                        singleLine = true,
-                        colors = fieldColors,
-                        shape = RoundedCornerShape(16.dp),
-                        modifier = Modifier.weight(1f)
-                    )
-                    Spacer(Modifier.width(8.dp))
-                    GameVectorCircleButton(
-                        icon = Icons.AutoMirrored.Filled.Send,
-                        bgColor = if (!isBusy && chatInput.isNotBlank()) GamePalette.GreenBtn else Color(0xFFB5ADA2),
-                        shadowColor = if (!isBusy && chatInput.isNotBlank()) GamePalette.GreenBtnShadow else Color(0xFF948C82),
-                        contentDescription = "Kirim",
-                        size = 48.dp,
-                        iconSize = 21.dp
-                    ) {
-                        if (!isBusy && chatInput.isNotBlank()) {
-                            val txt = chatInput.trim()
-                            chatInput = ""
-                            sendToJamal(txt)
                         }
                     }
                 }

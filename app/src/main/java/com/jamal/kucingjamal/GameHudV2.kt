@@ -417,7 +417,7 @@ fun TalkingBottomDock(
             .fillMaxWidth()
             .navigationBarsPadding()
             .padding(horizontal = 12.dp, vertical = 8.dp)
-            .height(98.dp)
+            .height(108.dp)
     ) {
         // Tray Dock Melayang di bagian bawah
         Row(
@@ -425,14 +425,14 @@ fun TalkingBottomDock(
             modifier = Modifier
                 .align(Alignment.BottomCenter)
                 .fillMaxWidth()
-                .height(68.dp)
-                .shadow(10.dp, RoundedCornerShape(34.dp))
-                .clip(RoundedCornerShape(34.dp))
+                .height(72.dp)
+                .shadow(10.dp, RoundedCornerShape(36.dp))
+                .clip(RoundedCornerShape(36.dp))
                 .background(GamePalette.CreamDark)
                 .padding(bottom = 4.dp)
-                .clip(RoundedCornerShape(34.dp))
+                .clip(RoundedCornerShape(36.dp))
                 .background(GamePalette.Cream.copy(alpha = 0.96f))
-                .border(2.dp, Color.White.copy(alpha = 0.85f), RoundedCornerShape(34.dp))
+                .border(2.dp, Color.White.copy(alpha = 0.85f), RoundedCornerShape(36.dp))
                 .padding(horizontal = 8.dp)
         ) {
             // Sisi Kiri Dock: Foto PR & Tirukan
@@ -457,8 +457,24 @@ fun TalkingBottomDock(
                 )
             }
 
-            // Ruang kosong di tengah untuk tombol Mikrofon yang menonjol
-            Spacer(Modifier.width(88.dp))
+            // Slot tengah sejajar baseline untuk label Mikrofon
+            Box(
+                contentAlignment = Alignment.BottomCenter,
+                modifier = Modifier
+                    .width(86.dp)
+                    .fillMaxHeight()
+                    .padding(bottom = 5.dp)
+            ) {
+                Text(
+                    text = if (isListening) "Dengerin" else "Ngobrol",
+                    color = if (isListening) GamePalette.Red else GamePalette.TextBrown,
+                    fontSize = 10.sp,
+                    fontWeight = FontWeight.ExtraBold,
+                    maxLines = 1,
+                    softWrap = false,
+                    textAlign = TextAlign.Center
+                )
+            }
 
             // Sisi Kanan Dock: Chat & Kuis
             Row(
@@ -483,75 +499,62 @@ fun TalkingBottomDock(
             }
         }
 
-        // Tombol Mikrofon Besar Menonjol di Tengah Bawah khas game Talking
-        Column(
-            horizontalAlignment = Alignment.CenterHorizontally,
-            modifier = Modifier.align(Alignment.TopCenter)
+        // Tombol Mikrofon Besar Menonjol di Tengah Bawah (pas di atas label)
+        Box(
+            contentAlignment = Alignment.Center,
+            modifier = Modifier
+                .align(Alignment.TopCenter)
+                .size(80.dp)
         ) {
-            Box(
-                contentAlignment = Alignment.Center,
-                modifier = Modifier.size(84.dp)
-            ) {
-                if (isListening) {
-                    Box(
-                        modifier = Modifier
-                            .size(84.dp)
-                            .graphicsLayer {
-                                scaleX = pulseScale
-                                scaleY = pulseScale
-                                alpha = pulseAlpha
-                            }
-                            .clip(CircleShape)
-                            .background(GamePalette.Red)
-                    )
-                }
-
-                val micTop = if (isListening) Color(0xFFFF6B5B) else Color(0xFF8BE23E)
-                val micBot = if (isListening) GamePalette.Red else GamePalette.GreenBtn
-                val micShadow = if (isListening) GamePalette.RedShadow else GamePalette.GreenBtnShadow
-
+            if (isListening) {
                 Box(
-                    contentAlignment = Alignment.Center,
                     modifier = Modifier
-                        .size(78.dp)
-                        .shadow(12.dp, CircleShape)
+                        .size(80.dp)
+                        .graphicsLayer {
+                            scaleX = pulseScale
+                            scaleY = pulseScale
+                            alpha = pulseAlpha
+                        }
                         .clip(CircleShape)
-                        .background(Color.White)
-                        .padding(4.dp)
-                        .clip(CircleShape)
-                        .background(micShadow)
-                        .padding(bottom = 5.dp)
-                        .clip(CircleShape)
-                        .background(Brush.verticalGradient(listOf(micTop, micBot)))
-                        .clickable { onMicClick() }
-                ) {
-                    // Kilau glossy atas khas tombol game 3D
-                    Box(
-                        modifier = Modifier
-                            .align(Alignment.TopCenter)
-                            .padding(top = 5.dp)
-                            .width(36.dp)
-                            .height(14.dp)
-                            .clip(RoundedCornerShape(50))
-                            .background(Color.White.copy(alpha = 0.30f))
-                    )
-                    Icon(
-                        imageVector = Icons.Filled.Mic,
-                        contentDescription = "Ngobrol",
-                        tint = Color.White,
-                        modifier = Modifier.size(36.dp)
-                    )
-                }
+                        .background(GamePalette.Red)
+                )
             }
 
-            Text(
-                text = if (isListening) "Dengerin..." else "Ngobrol",
-                color = GamePalette.TextBrown,
-                fontSize = 10.sp,
-                fontWeight = FontWeight.ExtraBold,
-                textAlign = TextAlign.Center,
-                modifier = Modifier.offset(y = (-4).dp)
-            )
+            val micTop = if (isListening) Color(0xFFFF6B5B) else Color(0xFF8BE23E)
+            val micBot = if (isListening) GamePalette.Red else GamePalette.GreenBtn
+            val micShadow = if (isListening) GamePalette.RedShadow else GamePalette.GreenBtnShadow
+
+            Box(
+                contentAlignment = Alignment.Center,
+                modifier = Modifier
+                    .size(74.dp)
+                    .shadow(12.dp, CircleShape)
+                    .clip(CircleShape)
+                    .background(Color.White)
+                    .padding(4.dp)
+                    .clip(CircleShape)
+                    .background(micShadow)
+                    .padding(bottom = 5.dp)
+                    .clip(CircleShape)
+                    .background(Brush.verticalGradient(listOf(micTop, micBot)))
+                    .clickable { onMicClick() }
+            ) {
+                Box(
+                    modifier = Modifier
+                        .align(Alignment.TopCenter)
+                        .padding(top = 5.dp)
+                        .width(34.dp)
+                        .height(13.dp)
+                        .clip(RoundedCornerShape(50))
+                        .background(Color.White.copy(alpha = 0.30f))
+                )
+                Icon(
+                    imageVector = Icons.Filled.Mic,
+                    contentDescription = "Ngobrol",
+                    tint = Color.White,
+                    modifier = Modifier.size(34.dp)
+                )
+            }
         }
     }
 }

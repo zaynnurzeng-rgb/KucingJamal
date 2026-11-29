@@ -37,6 +37,8 @@ import com.google.android.filament.utils.Utils
 import java.nio.ByteBuffer
 import java.nio.ByteOrder
 import kotlin.math.abs
+import kotlin.math.acos
+import kotlin.math.cos
 import kotlin.math.sin
 import kotlin.math.sqrt
 
@@ -101,6 +103,14 @@ private class Jamal3DController(private val context: Context) {
     private var refWorldZ: Float = 0f
     private var floorCheckEntities = IntArray(0)
     private var refMinBoneY: Float = 0.02f
+
+    // Tulang untuk pose pegang telinga saat mendengarkan (2-Bone IK)
+    private var listenUpperArmEntity: Int = 0
+    private var listenForearmEntity: Int = 0
+    private var listenHandEntity: Int = 0
+    private var listenHeadEntity: Int = 0
+    private var listenEarEntity: Int = 0
+    private var listenBlend: Float = 0f
 
     private var isActive = false
     private var isDestroyed = false
@@ -280,7 +290,6 @@ private class Jamal3DController(private val context: Context) {
             applyPreTransform(asset.root, roomScale, 0f, 0f, 0f)
         }
 
-        // Geser gitar & amplifier ke sisi kiri belakang agar tidak menutupi badan Jamal
         val ampEntity = asset.getFirstEntityByName("Furniture-TomDefault-Amplifier")
         if (ampEntity != 0) {
             applyPreTransform(ampEntity, 1f, -1.05f, 0f, -1.45f)
@@ -331,6 +340,31 @@ private class Jamal3DController(private val context: Context) {
         tm.commitLocalTransformTransaction()
     }
 
+    private fun resolveListenBones(asset: FilamentAsset) {
+        fun byExactOrToken(exact: String, tokens: List<String>, needRight: Boolean): Int {
+            if (exact.isNotEmpty()) {
+                val direct = asset.getFirstEntityByName(exact)
+                if (direct != 0) return direct
+            }
+            for (e in restBoneEntities) {
+                val lo = asset.getName(e)?.lowercase().orEmpty()
+                val rightOk = !needRight ||
+                    lo.startsWith("r_") || "_r_" in lo || lo.endswith_safe("_r") ||
+                    lo.endswith_safe(".r") || "right" in lo || lo.startsWith("rt_")
+                if (rightOk && tokens.any { it in lo }) return e
+            }
+            return 0
+        }
+
+        listenUpperArmEntity = byExactOrToken("r_lowArm_00_skn_080_91", listOf("uparm", "upperarm", "arm"), true)
+        listenForearmEntity = byExactOrToken("r_radiusRibbon_03_skn_081_92", listOf("loarm", "forearm", "elbow"), true)
+        listenHandEntity = byExactOrToken("r_wrist_00_skn_082_93", listOf("hand", "wrist", "paw"), true)
+        listenHeadEntity = byExactOrToken("c_head_00_skn_012_21", listOf("head"), false)
+        listenEarEntity = byExactOrToken("r_ear_skn_055_64", listOf("ear"), true)
+    }
+
+    private fun String.endswith_safe(suffix: String): Boolean = this.endsWith(suffix)
+
     private fun setupTrackingInIdlePose(asset: FilamentAsset) {
         val tm = engine.transformManager
         val preferred = listOf("pelvis", "hips", "hip", "spine", "torso", "body")
@@ -368,7 +402,6 @@ private class Jamal3DController(private val context: Context) {
                 }
             }
 
-            // Pilih tulang bagian tubuh yang valid (abaikan dummy origin bone di y ~ 0)
             if (abs(wx) < 0.65f && abs(wz - 0.15f) < 0.65f && wy in 0.015f..1.15f) {
                 floorCandidates.add(e)
                 if (wy < minY) minY = wy
@@ -392,7 +425,6 @@ private class Jamal3DController(private val context: Context) {
         resourceLoader.loadResources(asset)
         asset.releaseSourceData()
 
-        // Skala ideal 1.05m tepat di tengah karpet agar kepala & kaki tampil penuh
         val box = asset.boundingBox
         val center = box.center
         val half = box.halfExtent
@@ -411,8 +443,8 @@ private class Jamal3DController(private val context: Context) {
         }
         scene.addEntities(asset.entities)
 
-        // Simpan rest pose murni SEBELUM menjalankan animasi apa pun
         snapshotRestPose(asset)
+        resolveListenBones(asset)
 
         val animator = asset.instance.animator
         clipIndexByName.clear()
@@ -475,12 +507,246 @@ private class Jamal3DController(private val context: Context) {
         switchToClip(first.first, loop = first.second)
     }
 
+    // --- Helper Matematika 3D untuk Pose Pegang Telinga (2-Bone IK) ---
+    private fun quatFromAxisAngle(ax: Float, ay: Float, az: Float, deg: Float): FloatArray {
+        val half = (deg * Math.PI / 180.0).toFloat() * 0.5f
+        val s = sin(half)
+        return floatArrayOf(ax * s, ay * s, az * s, cos(half))
+    }
+
+    private fun quatMul(a: FloatArray, b: FloatArray): FloatArray = floatArrayOf(
+        a[3] * b[0] + a[0] * b[3] + a[1] * b[2] - a[2] * b[1],
+        a[3] * b[1] - a[0] * b[2] + a[1] * b[3] + a[2] * b[0],
+        a[3] * b[2] + a[0] * b[1] - a[1] * b[0] + a[2] * b[3],
+        a[3] * b[3] - a[0] * b[0] - a[1] * b[1] - a[2] * b[2]
+    )
+
+    private fun quatFromUnitVectors(u: FloatArray, v: FloatArray): FloatArray {
+        val d = (u[0] * v[0] + u[1] * v[1] + u[2] * v[2]).coerceIn(-1f, 1f)
+        if (d > 0.9998f) return floatArrayOf(0f, 0f, 0f, 1f)
+        if (d < -0.9998f) {
+            var ox = 0f
+            var oy = 0f
+            var oz = 1f
+            if (abs(u[2]) > 0.9f) {
+                ox = 0f; oy = 1f; oz = 0f
+            }
+            val cx = u[1] * oz - u[2] * oy
+            val cy = u[2] * ox - u[0] * oz
+            val cz = u[0] * oy - u[1] * ox
+            val cl = sqrt(cx * cx + cy * cy + cz * cz).coerceAtLeast(1e-6f)
+            return floatArrayOf(cx / cl, cy / cl, cz / cl, 0f)
+        }
+        val cx = u[1] * v[2] - u[2] * v[1]
+        val cy = u[2] * v[0] - u[0] * v[2]
+        val cz = u[0] * v[1] - u[1] * v[0]
+        val w = 1f + d
+        val l = sqrt(cx * cx + cy * cy + cz * cz + w * w).coerceAtLeast(1e-6f)
+        return floatArrayOf(cx / l, cy / l, cz / l, w / l)
+    }
+
+    private fun quatScaleFromIdentity(q: FloatArray, t: Float): FloatArray {
+        val sign = if (q[3] < 0f) -1f else 1f
+        val x = q[0] * sign
+        val y = q[1] * sign
+        val z = q[2] * sign
+        val w = (q[3] * sign).coerceIn(-1f, 1f)
+        val halfAngle = acos(w)
+        val sinHalf = sin(halfAngle)
+        if (sinHalf < 1e-5f) return floatArrayOf(0f, 0f, 0f, 1f)
+        val newHalf = halfAngle * t.coerceIn(0f, 1f)
+        val s = sin(newHalf) / sinHalf
+        return floatArrayOf(x * s, y * s, z * s, cos(newHalf))
+    }
+
+    private fun quatToMat3(q: FloatArray): FloatArray {
+        val x = q[0]; val y = q[1]; val z = q[2]; val w = q[3]
+        return floatArrayOf(
+            1f - 2f * (y * y + z * z), 2f * (x * y + z * w), 2f * (x * z - y * w),
+            2f * (x * y - z * w), 1f - 2f * (x * x + z * z), 2f * (y * z + x * w),
+            2f * (x * z + y * w), 2f * (y * z - x * w), 1f - 2f * (x * x + y * y)
+        )
+    }
+
+    private fun mul3(a: FloatArray, b: FloatArray): FloatArray {
+        val out = FloatArray(9)
+        for (c in 0..2) {
+            for (r in 0..2) {
+                out[c * 3 + r] =
+                    a[0 * 3 + r] * b[c * 3 + 0] +
+                    a[1 * 3 + r] * b[c * 3 + 1] +
+                    a[2 * 3 + r] * b[c * 3 + 2]
+            }
+        }
+        return out
+    }
+
+    private fun transpose3(a: FloatArray): FloatArray = floatArrayOf(
+        a[0], a[3], a[6],
+        a[1], a[4], a[7],
+        a[2], a[5], a[8]
+    )
+
+    private fun getWorldPos(entity: Int): FloatArray? {
+        if (entity == 0) return null
+        val inst = engine.transformManager.getInstance(entity)
+        if (inst == 0) return null
+        engine.transformManager.getWorldTransform(inst, tmpWorldMat)
+        return floatArrayOf(tmpWorldMat[12], tmpWorldMat[13], tmpWorldMat[14])
+    }
+
+    private fun applyWorldRotationToBone(boneEntity: Int, worldQuat: FloatArray) {
+        if (boneEntity == 0) return
+        val tm = engine.transformManager
+        val inst = tm.getInstance(boneEntity)
+        if (inst == 0) return
+
+        val localMat = FloatArray(16)
+        val worldMat = FloatArray(16)
+        val invLocal = FloatArray(16)
+        val parentWorld = FloatArray(16)
+        tm.getTransform(inst, localMat)
+        tm.getWorldTransform(inst, worldMat)
+        if (!Matrix.invertM(invLocal, 0, localMat, 0)) return
+        Matrix.multiplyMM(parentWorld, 0, worldMat, 0, invLocal, 0)
+
+        val rp = FloatArray(9)
+        for (c in 0..2) {
+            val bx = parentWorld[c * 4 + 0]
+            val by = parentWorld[c * 4 + 1]
+            val bz = parentWorld[c * 4 + 2]
+            val len = sqrt(bx * bx + by * by + bz * bz).coerceAtLeast(1e-6f)
+            rp[c * 3 + 0] = bx / len
+            rp[c * 3 + 1] = by / len
+            rp[c * 3 + 2] = bz / len
+        }
+
+        val rw = quatToMat3(worldQuat)
+        val deltaLocal = mul3(mul3(transpose3(rp), rw), rp)
+
+        val oldLocal3 = floatArrayOf(
+            localMat[0], localMat[1], localMat[2],
+            localMat[4], localMat[5], localMat[6],
+            localMat[8], localMat[9], localMat[10]
+        )
+        val newLocal3 = mul3(deltaLocal, oldLocal3)
+
+        localMat[0] = newLocal3[0]; localMat[1] = newLocal3[1]; localMat[2] = newLocal3[2]
+        localMat[4] = newLocal3[3]; localMat[5] = newLocal3[4]; localMat[6] = newLocal3[5]
+        localMat[8] = newLocal3[6]; localMat[9] = newLocal3[7]; localMat[10] = newLocal3[8]
+        tm.setTransform(inst, localMat)
+    }
+
+    private fun applyHandToEarPose(blend: Float) {
+        val b = blend.coerceIn(0f, 1f)
+        if (b <= 0.001f) return
+        val sPos = getWorldPos(listenUpperArmEntity) ?: return
+        val ePos = getWorldPos(listenForearmEntity) ?: return
+        val wPos = getWorldPos(listenHandEntity) ?: return
+        val hPos = getWorldPos(listenHeadEntity)
+        val sideSign = if (hPos != null && sPos[0] > hPos[0]) 1f else -1f
+
+        // 1. Miringkan kepala sedikit ke arah tangan kanan agar telinga condong mendengarkan
+        if (listenHeadEntity != 0) {
+            val bob = sin(totalElapsedSec * 2.2f) * 1.4f
+            val qRoll = quatFromAxisAngle(0f, 0f, 1f, (-sideSign * 12f + bob) * b)
+            val qYaw = quatFromAxisAngle(0f, 1f, 0f, (-sideSign * 14f) * b)
+            val qPitch = quatFromAxisAngle(1f, 0f, 0f, 5f * b)
+            applyWorldRotationToBone(listenHeadEntity, quatMul(qYaw, quatMul(qRoll, qPitch)))
+        }
+
+        // 2. Hitung target telinga setelah kepala miring
+        val earPos = getWorldPos(listenEarEntity)
+        val headAfter = getWorldPos(listenHeadEntity)
+        val target = when {
+            earPos != null -> floatArrayOf(
+                earPos[0] + sideSign * 0.055f,
+                earPos[1] - 0.035f + sin(totalElapsedSec * 2.2f) * 0.005f,
+                earPos[2] + 0.045f
+            )
+            headAfter != null -> floatArrayOf(
+                headAfter[0] + sideSign * 0.19f,
+                headAfter[1] + 0.08f,
+                headAfter[2] + 0.05f
+            )
+            else -> floatArrayOf(
+                sPos[0] + sideSign * 0.08f,
+                sPos[1] + 0.24f,
+                sPos[2] + 0.06f
+            )
+        }
+
+        // 3. 2-Bone Analytic IK untuk bahu -> siku -> tangan menangkup telinga
+        val u1x = ePos[0] - sPos[0]; val u1y = ePos[1] - sPos[1]; val u1z = ePos[2] - sPos[2]
+        val l1 = sqrt(u1x * u1x + u1y * u1y + u1z * u1z)
+        val u2x = wPos[0] - ePos[0]; val u2y = wPos[1] - ePos[1]; val u2z = wPos[2] - ePos[2]
+        val l2 = sqrt(u2x * u2x + u2y * u2y + u2z * u2z)
+        if (l1 < 1e-4f || l2 < 1e-4f) return
+
+        val tx = target[0] - sPos[0]
+        val ty = target[1] - sPos[1]
+        val tz = target[2] - sPos[2]
+        val dRaw = sqrt(tx * tx + ty * ty + tz * tz).coerceAtLeast(1e-5f)
+        val minD = abs(l1 - l2) + 0.008f
+        val maxD = (l1 + l2) * 0.94f
+        val d = dRaw.coerceIn(minD, maxD)
+        val dx = tx / dRaw; val dy = ty / dRaw; val dz = tz / dRaw
+
+        val cosA = ((l1 * l1 + d * d - l2 * l2) / (2f * l1 * d)).coerceIn(-1f, 1f)
+        val a = l1 * cosA
+        val h = sqrt((l1 * l1 - a * a).coerceAtLeast(0f))
+
+        // Pole vector: siku menekuk alami ke samping luar & agak ke depan
+        val px = sideSign * 1.0f
+        val py = -0.22f
+        val pz = 0.42f
+        val pd = px * dx + py * dy + pz * dz
+        var bx = px - dx * pd
+        var by = py - dy * pd
+        var bz = pz - dz * pd
+        val bLen = sqrt(bx * bx + by * by + bz * bz).coerceAtLeast(1e-5f)
+        bx /= bLen; by /= bLen; bz /= bLen
+
+        val eTarget = floatArrayOf(
+            sPos[0] + dx * a + bx * h,
+            sPos[1] + dy * a + by * h,
+            sPos[2] + dz * a + bz * h
+        )
+        val tClamped = floatArrayOf(
+            sPos[0] + dx * d,
+            sPos[1] + dy * d,
+            sPos[2] + dz * d
+        )
+
+        val curUpperDir = floatArrayOf(u1x / l1, u1y / l1, u1z / l1)
+        val desUpperX = eTarget[0] - sPos[0]
+        val desUpperY = eTarget[1] - sPos[1]
+        val desUpperZ = eTarget[2] - sPos[2]
+        val desUpperLen = sqrt(desUpperX * desUpperX + desUpperY * desUpperY + desUpperZ * desUpperZ).coerceAtLeast(1e-5f)
+        val desUpperDir = floatArrayOf(desUpperX / desUpperLen, desUpperY / desUpperLen, desUpperZ / desUpperLen)
+
+        val qUpper = quatScaleFromIdentity(quatFromUnitVectors(curUpperDir, desUpperDir), b)
+        applyWorldRotationToBone(listenUpperArmEntity, qUpper)
+
+        val eNow = getWorldPos(listenForearmEntity) ?: return
+        val wNow = getWorldPos(listenHandEntity) ?: return
+        val f1x = wNow[0] - eNow[0]; val f1y = wNow[1] - eNow[1]; val f1z = wNow[2] - eNow[2]
+        val f1Len = sqrt(f1x * f1x + f1y * f1y + f1z * f1z).coerceAtLeast(1e-5f)
+        val curForeDir = floatArrayOf(f1x / f1Len, f1y / f1Len, f1z / f1Len)
+
+        val f2x = tClamped[0] - eNow[0]; val f2y = tClamped[1] - eNow[1]; val f2z = tClamped[2] - eNow[2]
+        val f2Len = sqrt(f2x * f2x + f2y * f2y + f2z * f2z).coerceAtLeast(1e-5f)
+        val desForeDir = floatArrayOf(f2x / f2Len, f2y / f2Len, f2z / f2Len)
+
+        val qFore = quatScaleFromIdentity(quatFromUnitVectors(curForeDir, desForeDir), b)
+        applyWorldRotationToBone(listenForearmEntity, qFore)
+    }
+
     private fun stabilizeRootPosition(asset: FilamentAsset) {
         val tm = engine.transformManager
         val rootInst = tm.getInstance(asset.root)
         if (rootInst == 0) return
 
-        // 1. Kunci posisi horizontal XZ agar karakter tetap di tengah karpet
         var corrX = 0f
         var corrZ = 0f
         val trackedInst = tm.getInstance(trackedBoneEntity)
@@ -492,7 +758,6 @@ private class Jamal3DController(private val context: Context) {
             corrZ = dz.coerceIn(-0.04f, 0.04f) - dz
         }
 
-        // 2. Kunci lantai Y (hanya angkat ke atas jika ada tulang kaki/badan yang amblas di bawah karpet)
         var minBoneY = Float.MAX_VALUE
         for (e in floorCheckEntities) {
             val inst = tm.getInstance(e)
@@ -543,9 +808,21 @@ private class Jamal3DController(private val context: Context) {
 
             val clipName = clipNameByIndex[currentClipIndex].orEmpty()
             val isTalkClip = clipName.startsWith("talk", ignoreCase = true)
+            val isListenClip = clipName.equals("listenL", ignoreCase = true)
+
+            if (isListenClip) {
+                listenBlend = (listenBlend + dt / 0.22f).coerceAtMost(1f)
+            } else if (isOneShotRunning || isTalkClip) {
+                listenBlend = 0f
+            } else {
+                listenBlend = (listenBlend - dt / 0.22f).coerceAtLeast(0f)
+            }
 
             val shouldLayerCurrent: Boolean
-            if (isTalkClip) {
+            if (isListenClip) {
+                // Jangan mainkan klip listenL yang melambai-lambai; pakai pose pegang telinga 2-Bone IK
+                shouldLayerCurrent = false
+            } else if (isTalkClip) {
                 val amp = speechAmplitudeProvider().coerceIn(0f, 1f)
                 if (amp > 0.025f) {
                     voiceHoldSec = 0.14f
@@ -578,7 +855,6 @@ private class Jamal3DController(private val context: Context) {
                 }
             }
 
-            // 1. Bersihkan semua tulang ke rest pose asli -> 2. Terapkan base pose idle bersih -> 3. Lapisi klip aktif
             resetBonesToRestPose(asset)
             animator.applyAnimation(idleIdx, idleAnimTime)
             if (shouldLayerCurrent && currentClipIndex != idleIdx) {
@@ -592,6 +868,9 @@ private class Jamal3DController(private val context: Context) {
             }
 
             stabilizeRootPosition(asset)
+            if (listenBlend > 0.001f) {
+                applyHandToEarPose(listenBlend)
+            }
             animator.updateBoneMatrices()
         }
 
