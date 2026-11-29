@@ -528,8 +528,8 @@ private class Jamal3DController(private val context: Context) {
         val swayX = sin(totalElapsedSec * 0.45f) * 0.035
         val swayY = sin(totalElapsedSec * 0.30f) * 0.012
         camera.lookAt(
-            swayX, 0.78 + swayY, 2.52,
-            0.0, 0.56, 0.15,
+            swayX, 0.72 + swayY, 2.68,
+            0.0, 0.45, 0.15,
             0.0, 1.0, 0.0
         )
 
