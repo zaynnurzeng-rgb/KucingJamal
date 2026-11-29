@@ -36,6 +36,7 @@ import com.google.android.filament.gltfio.UbershaderProvider
 import com.google.android.filament.utils.Utils
 import java.nio.ByteBuffer
 import java.nio.ByteOrder
+import kotlin.math.abs
 import kotlin.math.sin
 import kotlin.math.sqrt
 
@@ -87,14 +88,19 @@ private class Jamal3DController(private val context: Context) {
     private val clipNameByIndex = mutableMapOf<Int, String>()
     private val clipDurationByIndex = mutableMapOf<Int, Float>()
 
-    // Stabilizer posisi agar animasi tidak bikin karakter kabur/menjauh
+    // Snapshot rest pose asli tiap tulang agar tidak pernah terjadi sisa transform / bibir penyok
+    private var restBoneEntities = IntArray(0)
+    private var restBoneMatrices = Array(0) { FloatArray(16) }
+
+    // Stabilizer posisi XZ & kunci lantai Y (anti-menjauh & anti-amblas)
     private val catBaseRootMat = FloatArray(16)
     private val adjustedRootMat = FloatArray(16)
     private val tmpWorldMat = FloatArray(16)
     private var trackedBoneEntity: Int = 0
     private var refWorldX: Float = 0f
-    private var refWorldY: Float = 0f
     private var refWorldZ: Float = 0f
+    private var floorCheckEntities = IntArray(0)
+    private var refMinBoneY: Float = 0.02f
 
     private var isActive = false
     private var isDestroyed = false
@@ -104,14 +110,10 @@ private class Jamal3DController(private val context: Context) {
     // Status animasi 3D
     private var currentClipIndex = 0
     private var currentClipTime = 0f
+    private var idleAnimTime = 0f
+    private var voiceHoldSec = 0f
     private var currentClipLoops = true
     private var clipQueue = ArrayDeque<Pair<Int, Boolean>>()
-
-    // Cross-fade cepat & responsif antar klip
-    private var prevClipIndex = -1
-    private var prevClipTime = 0f
-    private var fadeElapsed = 0f
-    private val fadeDuration = 0.12f
 
     var idleClipName: String = "breathingL"
         set(value) {
@@ -295,58 +297,93 @@ private class Jamal3DController(private val context: Context) {
         roomAsset = asset
     }
 
-    private fun detectTrackedBone(asset: FilamentAsset, baseClipIdx: Int): Int {
+    private fun snapshotRestPose(asset: FilamentAsset) {
         val tm = engine.transformManager
-        val animator = asset.instance.animator
-        if (animator.animationCount == 0) return asset.root
-
-        animator.applyAnimation(baseClipIdx, 0f)
-        animator.updateBoneMatrices()
-
-        val refPos = HashMap<Int, FloatArray>()
-        val mat = FloatArray(16)
+        val entities = ArrayList<Int>()
+        val matrices = ArrayList<FloatArray>()
         for (e in asset.entities) {
-            val inst = tm.getInstance(e)
-            if (inst != 0) {
-                tm.getWorldTransform(inst, mat)
-                refPos[e] = floatArrayOf(mat[12], mat[13], mat[14])
-            }
-        }
-
-        val preferred = listOf("pelvis", "hips", "hip", "c_root", "root", "spine")
-        for (token in preferred) {
-            val found = asset.entities.firstOrNull { e ->
-                e != asset.root &&
-                    refPos.containsKey(e) &&
-                    (asset.getName(e)?.lowercase()?.contains(token) == true)
-            }
-            if (found != null) return found
-        }
-
-        val probeIdx = clipIndexByName["standlegpokelfl"]
-            ?: clipIndexByName["headpokefalll"]
-            ?: ((baseClipIdx + 1) % animator.animationCount)
-        val probeDur = clipDurationByIndex[probeIdx] ?: 1.0f
-        animator.applyAnimation(probeIdx, probeDur * 0.4f)
-        animator.updateBoneMatrices()
-
-        var bestEntity = asset.root
-        var bestDist = -1f
-        for ((e, base) in refPos) {
             if (e == asset.root) continue
             val inst = tm.getInstance(e)
             if (inst != 0) {
-                tm.getWorldTransform(inst, mat)
-                val dx = mat[12] - base[0]
-                val dz = mat[14] - base[2]
-                val distSq = dx * dx + dz * dz
-                if (distSq > bestDist) {
-                    bestDist = distSq
-                    bestEntity = e
-                }
+                val m = FloatArray(16)
+                tm.getTransform(inst, m)
+                entities.add(e)
+                matrices.add(m)
             }
         }
-        return bestEntity
+        restBoneEntities = entities.toIntArray()
+        restBoneMatrices = matrices.toTypedArray()
+    }
+
+    private fun resetBonesToRestPose(asset: FilamentAsset) {
+        val tm = engine.transformManager
+        tm.openLocalTransformTransaction()
+        val rootInst = tm.getInstance(asset.root)
+        if (rootInst != 0) {
+            tm.setTransform(rootInst, catBaseRootMat)
+        }
+        for (i in restBoneEntities.indices) {
+            val inst = tm.getInstance(restBoneEntities[i])
+            if (inst != 0) {
+                tm.setTransform(inst, restBoneMatrices[i])
+            }
+        }
+        tm.commitLocalTransformTransaction()
+    }
+
+    private fun setupTrackingInIdlePose(asset: FilamentAsset) {
+        val tm = engine.transformManager
+        val preferred = listOf("pelvis", "hips", "hip", "spine", "torso", "body")
+        var chosen = 0
+        for (token in preferred) {
+            val found = restBoneEntities.firstOrNull { e ->
+                asset.getName(e)?.lowercase()?.contains(token) == true
+            }
+            if (found != null) {
+                chosen = found
+                break
+            }
+        }
+
+        val floorCandidates = ArrayList<Int>()
+        var minY = Float.MAX_VALUE
+        var bestDistToCenter = Float.MAX_VALUE
+
+        for (e in restBoneEntities) {
+            val inst = tm.getInstance(e)
+            if (inst == 0) continue
+            tm.getWorldTransform(inst, tmpWorldMat)
+            val wx = tmpWorldMat[12]
+            val wy = tmpWorldMat[13]
+            val wz = tmpWorldMat[14]
+
+            if (chosen == 0) {
+                val dx = wx - 0f
+                val dy = wy - 0.45f
+                val dz = wz - 0.15f
+                val dSq = dx * dx + dy * dy + dz * dz
+                if (dSq < bestDistToCenter) {
+                    bestDistToCenter = dSq
+                    chosen = e
+                }
+            }
+
+            // Pilih tulang bagian tubuh yang valid (abaikan dummy origin bone di y ~ 0)
+            if (abs(wx) < 0.65f && abs(wz - 0.15f) < 0.65f && wy in 0.015f..1.15f) {
+                floorCandidates.add(e)
+                if (wy < minY) minY = wy
+            }
+        }
+
+        trackedBoneEntity = if (chosen != 0) chosen else asset.root
+        val trackedInst = tm.getInstance(trackedBoneEntity)
+        if (trackedInst != 0) {
+            tm.getWorldTransform(trackedInst, tmpWorldMat)
+            refWorldX = tmpWorldMat[12]
+            refWorldZ = tmpWorldMat[14]
+        }
+        floorCheckEntities = floorCandidates.toIntArray()
+        refMinBoneY = if (minY < Float.MAX_VALUE) minY else 0.02f
     }
 
     private fun loadCatAsset() {
@@ -374,6 +411,9 @@ private class Jamal3DController(private val context: Context) {
         }
         scene.addEntities(asset.entities)
 
+        // Simpan rest pose murni SEBELUM menjalankan animasi apa pun
+        snapshotRestPose(asset)
+
         val animator = asset.instance.animator
         clipIndexByName.clear()
         clipNameByIndex.clear()
@@ -391,16 +431,10 @@ private class Jamal3DController(private val context: Context) {
         currentClipLoops = true
 
         if (animator.animationCount > 0) {
-            trackedBoneEntity = detectTrackedBone(asset, currentClipIndex)
+            resetBonesToRestPose(asset)
             animator.applyAnimation(currentClipIndex, 0f)
+            setupTrackingInIdlePose(asset)
             animator.updateBoneMatrices()
-            val trackedInst = engine.transformManager.getInstance(trackedBoneEntity)
-            if (trackedInst != 0) {
-                engine.transformManager.getWorldTransform(trackedInst, tmpWorldMat)
-                refWorldX = tmpWorldMat[12]
-                refWorldY = tmpWorldMat[13]
-                refWorldZ = tmpWorldMat[14]
-            }
         }
     }
 
@@ -412,9 +446,6 @@ private class Jamal3DController(private val context: Context) {
 
     private fun switchToClip(targetIdx: Int, loop: Boolean) {
         if (targetIdx == currentClipIndex && loop == currentClipLoops) return
-        prevClipIndex = currentClipIndex
-        prevClipTime = currentClipTime
-        fadeElapsed = 0f
         currentClipIndex = targetIdx
         currentClipTime = 0f
         currentClipLoops = loop
@@ -447,24 +478,40 @@ private class Jamal3DController(private val context: Context) {
     private fun stabilizeRootPosition(asset: FilamentAsset) {
         val tm = engine.transformManager
         val rootInst = tm.getInstance(asset.root)
+        if (rootInst == 0) return
+
+        // 1. Kunci posisi horizontal XZ agar karakter tetap di tengah karpet
+        var corrX = 0f
+        var corrZ = 0f
         val trackedInst = tm.getInstance(trackedBoneEntity)
-        if (rootInst == 0 || trackedInst == 0) return
+        if (trackedInst != 0) {
+            tm.getWorldTransform(trackedInst, tmpWorldMat)
+            val dx = tmpWorldMat[12] - refWorldX
+            val dz = tmpWorldMat[14] - refWorldZ
+            corrX = dx.coerceIn(-0.04f, 0.04f) - dx
+            corrZ = dz.coerceIn(-0.04f, 0.04f) - dz
+        }
 
-        tm.setTransform(rootInst, catBaseRootMat)
-        tm.getWorldTransform(trackedInst, tmpWorldMat)
-
-        val dx = tmpWorldMat[12] - refWorldX
-        val dy = tmpWorldMat[13] - refWorldY
-        val dz = tmpWorldMat[14] - refWorldZ
-
-        val clampedDx = dx.coerceIn(-0.06f, 0.06f)
-        val clampedDy = dy.coerceIn(-0.24f, 0.25f)
-        val clampedDz = dz.coerceIn(-0.06f, 0.06f)
+        // 2. Kunci lantai Y (hanya angkat ke atas jika ada tulang kaki/badan yang amblas di bawah karpet)
+        var minBoneY = Float.MAX_VALUE
+        for (e in floorCheckEntities) {
+            val inst = tm.getInstance(e)
+            if (inst != 0) {
+                tm.getWorldTransform(inst, tmpWorldMat)
+                val wy = tmpWorldMat[13]
+                if (wy < minBoneY) minBoneY = wy
+            }
+        }
+        val liftY = if (minBoneY < Float.MAX_VALUE) {
+            (refMinBoneY - minBoneY).coerceIn(0f, 0.55f)
+        } else {
+            0f
+        }
 
         System.arraycopy(catBaseRootMat, 0, adjustedRootMat, 0, 16)
-        adjustedRootMat[12] += (clampedDx - dx)
-        adjustedRootMat[13] += (clampedDy - dy)
-        adjustedRootMat[14] += (clampedDz - dz)
+        adjustedRootMat[12] += corrX
+        adjustedRootMat[13] += liftY
+        adjustedRootMat[14] += corrZ
         tm.setTransform(rootInst, adjustedRootMat)
     }
 
@@ -478,7 +525,6 @@ private class Jamal3DController(private val context: Context) {
         lastFrameNanos = frameTimeNanos
         totalElapsedSec += dt
 
-        // Framing kamera pas seluruh badan di tengah kamar dengan sedikit gerak napas
         val swayX = sin(totalElapsedSec * 0.45f) * 0.035
         val swayY = sin(totalElapsedSec * 0.30f) * 0.012
         camera.lookAt(
@@ -490,21 +536,34 @@ private class Jamal3DController(private val context: Context) {
         val asset = catAsset
         val animator = asset?.instance?.animator
         if (asset != null && animator != null && animator.animationCount > 0) {
+            val idleIdx = resolveClip(idleClipName)
+            val idleDur = clipDurationByIndex[idleIdx] ?: 1.5f
+            val baseSpeed = speedMultiplier.coerceIn(0.75f, 1.50f)
+            idleAnimTime = (idleAnimTime + dt * baseSpeed) % idleDur
+
             val clipName = clipNameByIndex[currentClipIndex].orEmpty()
             val isTalkClip = clipName.startsWith("talk", ignoreCase = true)
 
-            val baseSpeed = speedMultiplier.coerceIn(0.75f, 1.50f)
-            val effectiveSpeed = if (isTalkClip) {
+            val shouldLayerCurrent: Boolean
+            if (isTalkClip) {
                 val amp = speechAmplitudeProvider().coerceIn(0f, 1f)
-                val talkBoost = if (amp > 0.035f) 2.5f + amp * 2.1f else 0.35f
-                baseSpeed * talkBoost
+                if (amp > 0.025f) {
+                    voiceHoldSec = 0.14f
+                    currentClipTime += dt * baseSpeed * (3.0f + amp * 2.6f)
+                    shouldLayerCurrent = true
+                } else if (voiceHoldSec > 0f) {
+                    voiceHoldSec = (voiceHoldSec - dt).coerceAtLeast(0f)
+                    currentClipTime += dt * baseSpeed * 1.4f
+                    shouldLayerCurrent = true
+                } else {
+                    shouldLayerCurrent = false
+                }
             } else {
-                baseSpeed * 1.15f
+                currentClipTime += dt * baseSpeed * 1.15f
+                shouldLayerCurrent = (currentClipIndex != idleIdx)
             }
 
-            currentClipTime += dt * effectiveSpeed
             val dur = clipDurationByIndex[currentClipIndex] ?: 1.5f
-
             if (currentClipLoops) {
                 currentClipTime %= dur
             } else if (currentClipTime >= dur) {
@@ -514,28 +573,22 @@ private class Jamal3DController(private val context: Context) {
                 } else {
                     isOneShotRunning = false
                     isLoopOverride = false
-                    switchToClip(resolveClip(idleClipName), loop = true)
+                    switchToClip(idleIdx, loop = true)
                     onOneShotCompleted?.invoke()
                 }
             }
 
-            val curDur = clipDurationByIndex[currentClipIndex] ?: 1.5f
-            val clampedTime = if (currentClipLoops) {
-                currentClipTime % curDur
-            } else {
-                currentClipTime.coerceAtMost(curDur)
-            }
-            animator.applyAnimation(currentClipIndex, clampedTime)
-
-            if (prevClipIndex >= 0) {
-                fadeElapsed += dt
-                val alpha = (fadeElapsed / fadeDuration).coerceIn(0f, 1f)
-                if (alpha < 1f) {
-                    val prevDur = clipDurationByIndex[prevClipIndex] ?: 1.5f
-                    animator.applyCrossFade(prevClipIndex, prevClipTime % prevDur, 1f - alpha)
+            // 1. Bersihkan semua tulang ke rest pose asli -> 2. Terapkan base pose idle bersih -> 3. Lapisi klip aktif
+            resetBonesToRestPose(asset)
+            animator.applyAnimation(idleIdx, idleAnimTime)
+            if (shouldLayerCurrent && currentClipIndex != idleIdx) {
+                val curDur = clipDurationByIndex[currentClipIndex] ?: 1.5f
+                val clampedTime = if (currentClipLoops) {
+                    currentClipTime % curDur
                 } else {
-                    prevClipIndex = -1
+                    currentClipTime.coerceAtMost(curDur)
                 }
+                animator.applyAnimation(currentClipIndex, clampedTime)
             }
 
             stabilizeRootPosition(asset)
