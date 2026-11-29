@@ -1,4 +1,6 @@
 -keep class com.jamal.kucingjamal.** { *; }
+-keep class com.google.android.filament.** { *; }
+-dontwarn com.google.android.filament.**
 -dontwarn okhttp3.**
 -dontwarn okio.**
 -dontwarn javax.annotation.**

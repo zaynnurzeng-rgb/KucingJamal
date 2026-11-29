@@ -49,13 +49,18 @@ import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.EmojiEvents
 import androidx.compose.material.icons.filled.Favorite
+import androidx.compose.material.icons.filled.LocalCafe
 import androidx.compose.material.icons.filled.Mic
+import androidx.compose.material.icons.filled.MoodBad
+import androidx.compose.material.icons.filled.Pets
 import androidx.compose.material.icons.filled.PhotoLibrary
 import androidx.compose.material.icons.filled.Psychology
 import androidx.compose.material.icons.filled.Quiz
 import androidx.compose.material.icons.filled.RecordVoiceOver
 import androidx.compose.material.icons.filled.Restaurant
+import androidx.compose.material.icons.filled.SentimentVeryDissatisfied
 import androidx.compose.material.icons.filled.Settings
+import androidx.compose.material.icons.filled.Sick
 import androidx.compose.material.icons.filled.VolumeOff
 import androidx.compose.material.icons.filled.VolumeUp
 import androidx.compose.material3.*
@@ -87,25 +92,34 @@ import java.util.Locale
 import kotlin.math.hypot
 import kotlin.math.roundToInt
 
-enum class JamalAnim(val folder: String, val frames: Int, val sound: String? = null) {
-    IDLE("idle", 1),
-    BLINK("blink", 1),
-    LISTEN("listen", 1),
-    TALK("talk", 16),
-    ANGRY("angry", 24, "angry.wav"),
-    CYMBAL("cymbal", 11, "cymbal.wav"),
-    DRINK("drink", 79, "p_drink_milk.wav"),
-    EAT("eat", 38, "p_eat.wav"),
-    FART("fart", 26, "fart001.wav"),
-    FOOT_LEFT("foot_left", 28, "p_foot3.wav"),
-    FOOT_RIGHT("foot_right", 28, "p_foot4.wav"),
-    HAPPY_SHORT("happy_short", 23, "purr.wav"),
-    KNOCKOUT("knockout", 79, "slap1.wav"),
-    PIE("pie", 21, "splat_01.wav"),
-    SCRATCH("scratch", 54, "scratch_kratzen.wav"),
-    SNEEZE("sneeze", 12, "p_sneeze.wav"),
-    STOMACH("stomach", 32, "p_belly1.wav"),
-    YAWN("yawn", 29, "p_yawn2_11a.wav")
+enum class JamalAnim3D(
+    val clips: List<String>,
+    val sound: String? = null,
+    val loopLast: Boolean = false
+) {
+    IDLE(listOf("breathingL"), loopLast = true),
+    LISTEN(listOf("listenL"), loopLast = true),
+    TALK_NORMAL(listOf("talkAD"), loopLast = true),
+    TALK_HAPPY(listOf("talkAH"), loopLast = true),
+    TALK_SAD(listOf("talkAS"), loopLast = true),
+    EAT(listOf("foodToMouthA", "foodChewLoopA", "foodSwallowA"), "p_eat.wav"),
+    REFUSE_FOOD(listOf("refusesFoodA"), "angry.wav"),
+    DRINK(listOf("potionDrinkA"), "p_drink_milk.wav"),
+    BURP(listOf("reactionBurpA"), "fart001.wav"),
+    EYE_ROLL(listOf("reactionEyeRollA"), "angry.wav"),
+    SIGH(listOf("reactionSighsA")),
+    SHRUG(listOf("shoulderShrugL")),
+    TAIL_POKE(listOf("tailPokeL"), "cymbal.wav"),
+    ANGRY(listOf("shakesHeadAD"), "angry.wav"),
+    HAPPY_PURR(listOf("swipePurrsL"), "purr.wav"),
+    KNOCKOUT_1(listOf("headPokeFallL", "headPokeRecoverL"), "slap1.wav"),
+    KNOCKOUT_2(listOf("headPokeFall2L", "headPokeRecoverL"), "slap1.wav"),
+    STOMACH(listOf("bellyPokeL"), "p_belly1.wav"),
+    FOOT_LEFT(listOf("standLegPokeLfL"), "p_foot3.wav"),
+    FOOT_RIGHT(listOf("standLegPokeRtL"), "p_foot4.wav"),
+    YAWN(listOf("yawnA"), "p_yawn2_11a.wav"),
+    WHISTLE(listOf("reactionWhistleA")),
+    BLINK(listOf("blinkAD"))
 }
 
 private data class PreparedPrPhoto(
@@ -138,21 +152,6 @@ class MainActivity : ComponentActivity() {
         }
     }
 }
-
-private fun loadFrameBitmap(context: Context, path: String): ImageBitmap? = runCatching {
-    val opts = BitmapFactory.Options().apply {
-        inPreferredConfig = Bitmap.Config.RGB_565
-    }
-    context.assets.open(path).use { stream ->
-        BitmapFactory.decodeStream(stream, null, opts)?.asImageBitmap()
-    }
-}.getOrNull()
-
-private fun loadUiIcon(context: Context, fileName: String): ImageBitmap? = runCatching {
-    context.assets.open("tom/ui/$fileName").use { stream ->
-        BitmapFactory.decodeStream(stream)?.asImageBitmap()
-    }
-}.getOrNull()
 
 private fun preparePrPhotoFromUri(context: Context, uri: Uri): PreparedPrPhoto? = runCatching {
     val rawBytes = context.contentResolver.openInputStream(uri)?.use { it.readBytes() }
@@ -238,6 +237,21 @@ fun KucingJamalScreen() {
     var ttsErrorBanner by remember { mutableStateOf<String?>(null) }
     var lastInteractionAt by remember { mutableLongStateOf(System.currentTimeMillis()) }
 
+    // Kontrol animasi 3D
+    var animReqCounter by remember { mutableIntStateOf(0) }
+    var animPlayRequest by remember {
+        mutableStateOf(AnimPlayRequest(id = 0, clips = listOf("breathingL"), loopLast = true))
+    }
+
+    val dynamicIdleClip = remember(petStatus) {
+        when {
+            petStatus.hunger <= 30 -> "hungryL"
+            petStatus.mood <= 30 -> "sleepyL"
+            petStatus.mood >= 80 -> "happyL"
+            else -> "breathingL"
+        }
+    }
+
     val petLines = remember {
         listOf(
             "Hmph! Jangan elus-elus, bukan berarti gue suka ya!",
@@ -265,7 +279,7 @@ fun KucingJamalScreen() {
 
     val soundIds = remember {
         val map = mutableMapOf<String, Int>()
-        JamalAnim.entries.mapNotNull { it.sound }.distinct().forEach { file ->
+        JamalAnim3D.entries.mapNotNull { it.sound }.distinct().forEach { file ->
             runCatching {
                 context.assets.openFd("tom/sounds/$file").use { afd ->
                     map[file] = soundPool.load(afd, 1)
@@ -275,13 +289,6 @@ fun KucingJamalScreen() {
         map
     }
 
-    val idleBitmap = remember { loadFrameBitmap(context, "tom/animations/idle/frame_001.webp") }
-    val blinkBitmap = remember { loadFrameBitmap(context, "tom/animations/blink/frame_001.webp") }
-    val listenBitmap = remember { loadFrameBitmap(context, "tom/animations/listen/frame_001.webp") }
-
-    var currentFrame by remember { mutableStateOf(idleBitmap) }
-    var currentAnim by remember { mutableStateOf(JamalAnim.IDLE) }
-    var triggerCount by remember { mutableIntStateOf(0) }
     var statusText by remember {
         mutableStateOf(
             when {
@@ -290,6 +297,21 @@ fun KucingJamalScreen() {
                 else -> "Heh, mau ngapain lu?!"
             }
         )
+    }
+
+    fun trigger3DClips(clips: List<String>, loopLast: Boolean = false) {
+        animReqCounter++
+        animPlayRequest = AnimPlayRequest(id = animReqCounter, clips = clips, loopLast = loopLast)
+    }
+
+    fun returnToIdle3D() {
+        trigger3DClips(listOf(dynamicIdleClip), loopLast = true)
+    }
+
+    fun currentTalkClip(): String = when {
+        petStatus.mood >= 75 -> "talkAH"
+        petStatus.mood <= 35 -> "talkAS"
+        else -> "talkAD"
     }
 
     LaunchedEffect(messages) {
@@ -302,6 +324,27 @@ fun KucingJamalScreen() {
         while (true) {
             delay(180_000L)
             petStatus = PetStateStorage.load(context)
+        }
+    }
+
+    // Perilaku idle otomatis 3D: kalau didiamkan > 20 detik, menguap / bersiul
+    LaunchedEffect(Unit) {
+        while (true) {
+            delay(4500L)
+            val idleMs = System.currentTimeMillis() - lastInteractionAt
+            val overlayOpen = showChat || showSettings || showMemoryDialog ||
+                showQuizDialog || showPhotoSourceDialog || pendingPrPhoto != null
+            if (idleMs >= 20_000L && !isBusy && !isSpeaking && !isListening && !isMimicRecording && !overlayOpen) {
+                lastInteractionAt = System.currentTimeMillis()
+                if ((0..1).random() == 0) {
+                    statusText = "Hooaam... ngantuk gue dicuekin mulu."
+                    soundIds["p_yawn2_11a.wav"]?.let { soundPool.play(it, 1f, 1f, 1, 0, 1f) }
+                    trigger3DClips(JamalAnim3D.YAWN.clips, loopLast = false)
+                } else {
+                    statusText = "Fiuuuit... sepi amat nih kamar."
+                    trigger3DClips(JamalAnim3D.WHISTLE.clips, loopLast = false)
+                }
+            }
         }
     }
 
@@ -345,30 +388,29 @@ fun KucingJamalScreen() {
             res.onSuccess { pcm ->
                 ttsErrorBanner = null
                 isSpeaking = true
-                if (forceTalkAnim || currentAnim == JamalAnim.IDLE || currentAnim == JamalAnim.LISTEN) {
-                    currentAnim = JamalAnim.TALK
-                    triggerCount++
+                if (forceTalkAnim) {
+                    trigger3DClips(listOf(currentTalkClip()), loopLast = true)
                 }
                 audioPlayer.play(pcm)
                 isSpeaking = false
                 markActive()
-                if (currentAnim == JamalAnim.TALK) {
-                    currentAnim = JamalAnim.IDLE
+                if (forceTalkAnim) {
+                    returnToIdle3D()
                 }
                 onDone?.invoke()
             }.onFailure { err ->
                 isSpeaking = false
                 ttsErrorBanner = "Suara Gemini gagal: ${err.message?.take(140)}"
-                if (currentAnim == JamalAnim.TALK) {
-                    currentAnim = JamalAnim.IDLE
+                if (forceTalkAnim) {
+                    returnToIdle3D()
                 }
                 onDone?.invoke()
             }
         }
     }
 
-    fun playAnim(
-        anim: JamalAnim,
+    fun playAnim3D(
+        anim: JamalAnim3D,
         caption: String? = null,
         speak: Boolean = true,
         deltaHunger: Int = 0,
@@ -378,8 +420,7 @@ fun KucingJamalScreen() {
         if (deltaHunger != 0 || deltaMood != 0) {
             updateStats(deltaHunger, deltaMood)
         }
-        currentAnim = anim
-        triggerCount++
+        trigger3DClips(anim.clips, loopLast = anim.loopLast)
         if (caption != null) statusText = caption
         anim.sound?.let { soundName ->
             soundIds[soundName]?.let { id ->
@@ -415,7 +456,7 @@ fun KucingJamalScreen() {
             notifPermLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
         }
         if (hasValidKeys()) {
-            delay(350L)
+            delay(500L)
             speakBubble(statusText, forceTalkAnim = true)
         }
     }
@@ -432,7 +473,7 @@ fun KucingJamalScreen() {
         isBusy = true
         messages = messages + ChatMessage("user", displayPrompt)
         statusText = "Bentar, ribet amat sih..."
-        currentAnim = JamalAnim.IDLE
+        trigger3DClips(listOf("reactionEyeRollA"), loopLast = false)
 
         scope.launch {
             val res = GeminiClient.askJamal(
@@ -455,11 +496,11 @@ fun KucingJamalScreen() {
 
                 speakBubble(reply.text, forceTalkAnim = true) {
                     when (reply.emotion) {
-                        "MARAH" -> playAnim(JamalAnim.ANGRY, speak = false)
-                        "SENANG" -> playAnim(JamalAnim.HAPPY_SHORT, speak = false)
-                        "KAGET" -> playAnim(JamalAnim.KNOCKOUT, speak = false)
-                        "NGANTUK" -> playAnim(JamalAnim.YAWN, speak = false)
-                        else -> currentAnim = JamalAnim.IDLE
+                        "MARAH" -> playAnim3D(JamalAnim3D.ANGRY, speak = false)
+                        "SENANG" -> playAnim3D(JamalAnim3D.HAPPY_PURR, speak = false)
+                        "KAGET" -> playAnim3D(JamalAnim3D.KNOCKOUT_1, speak = false)
+                        "NGANTUK" -> playAnim3D(JamalAnim3D.YAWN, speak = false)
+                        else -> returnToIdle3D()
                     }
                 }
             }.onFailure { err ->
@@ -467,7 +508,7 @@ fun KucingJamalScreen() {
                 val shortErr = err.message?.take(240) ?: "Server sibuk"
                 val chatMsg = "Gagal konek Gemini: $shortErr"
                 messages = messages + ChatMessage("model", chatMsg)
-                playAnim(JamalAnim.ANGRY, "Aduh servernya lagi rame banget, coba lagi bentar!")
+                playAnim3D(JamalAnim3D.ANGRY, "Aduh servernya lagi rame banget, coba lagi bentar!")
             }
         }
     }
@@ -480,7 +521,7 @@ fun KucingJamalScreen() {
         }
         stopCurrentSpeech()
         isMimicRecording = true
-        playAnim(JamalAnim.LISTEN, "Mode Tirukan: ngomong aja, nanti gue ledek!", speak = false)
+        playAnim3D(JamalAnim3D.LISTEN, "Mode Tirukan: ngomong aja, nanti gue ledek!", speak = false)
 
         mimicJob = scope.launch {
             val res = voiceMimicEngine.recordAndPitchShift(
@@ -498,17 +539,14 @@ fun KucingJamalScreen() {
                 updateStats(deltaMood = 4)
                 statusText = "Hehe, dengerin suara lu sendiri nih!"
                 isSpeaking = true
-                currentAnim = JamalAnim.TALK
-                triggerCount++
+                trigger3DClips(listOf(currentTalkClip()), loopLast = true)
                 audioPlayer.play(pitchedPcm)
                 isSpeaking = false
                 markActive()
-                if (currentAnim == JamalAnim.TALK) {
-                    currentAnim = JamalAnim.IDLE
-                }
+                returnToIdle3D()
             }.onFailure { err ->
                 isSpeaking = false
-                currentAnim = JamalAnim.IDLE
+                returnToIdle3D()
                 statusText = err.message ?: "Gagal rekam suara."
             }
         }
@@ -537,7 +575,7 @@ fun KucingJamalScreen() {
         speechRecognizer?.setRecognitionListener(object : RecognitionListener {
             override fun onReadyForSpeech(params: Bundle?) {
                 isListening = true
-                playAnim(JamalAnim.LISTEN, "Ngomong cepetan, gue dengerin...", speak = false)
+                playAnim3D(JamalAnim3D.LISTEN, "Ngomong cepetan, gue dengerin...", speak = false)
             }
             override fun onBeginningOfSpeech() {}
             override fun onRmsChanged(rmsdB: Float) {}
@@ -545,7 +583,7 @@ fun KucingJamalScreen() {
             override fun onEndOfSpeech() { isListening = false }
             override fun onError(error: Int) {
                 isListening = false
-                currentAnim = JamalAnim.IDLE
+                returnToIdle3D()
                 val msg = "Gak kedengeran! Ngomong yang jelas dong."
                 statusText = msg
                 speakBubble(msg, forceTalkAnim = true)
@@ -558,7 +596,7 @@ fun KucingJamalScreen() {
                 if (!spoken.isNullOrBlank()) {
                     sendToJamal(spoken)
                 } else {
-                    currentAnim = JamalAnim.IDLE
+                    returnToIdle3D()
                 }
             }
             override fun onPartialResults(partialResults: Bundle?) {}
@@ -643,77 +681,6 @@ fun KucingJamalScreen() {
         }
     }
 
-    // Engine Animasi Dinamis (12-24 fps) + Idle Otomatis
-    LaunchedEffect(currentAnim, triggerCount) {
-        when (currentAnim) {
-            JamalAnim.IDLE -> {
-                currentFrame = idleBitmap
-                while (true) {
-                    delay((2800L..4800L).random())
-                    currentFrame = blinkBitmap
-                    delay(130L)
-                    currentFrame = idleBitmap
-
-                    val idleMs = System.currentTimeMillis() - lastInteractionAt
-                    val overlayOpen = showChat || showSettings || showMemoryDialog ||
-                        showQuizDialog || showPhotoSourceDialog || pendingPrPhoto != null
-                    if (idleMs >= 20_000L && !isBusy && !isSpeaking && !isListening && !isMimicRecording && !overlayOpen) {
-                        if ((0..1).random() == 0) {
-                            playAnim(
-                                JamalAnim.YAWN,
-                                "Hooaam... ngantuk gue dicuekin mulu.",
-                                speak = false
-                            )
-                        } else {
-                            playAnim(
-                                JamalAnim.SNEEZE,
-                                "Hatsyi! Pasti lu lagi ngomongin gue ya?!",
-                                speak = false
-                            )
-                        }
-                        break
-                    }
-                }
-            }
-            JamalAnim.LISTEN -> {
-                currentFrame = listenBitmap
-            }
-            JamalAnim.TALK -> {
-                while (isSpeaking) {
-                    for (i in 1..currentAnim.frames) {
-                        if (!isSpeaking) break
-                        val t0 = System.currentTimeMillis()
-                        val path = String.format(Locale.US, "tom/animations/talk/frame_%03d.webp", i)
-                        val bmp = withContext(Dispatchers.IO) { loadFrameBitmap(context, path) }
-                        if (bmp != null) currentFrame = bmp
-                        val targetMs = (1000L / appSettings.animFps.coerceIn(12, 24)) + 3L
-                        val dt = System.currentTimeMillis() - t0
-                        if (dt < targetMs) delay(targetMs - dt)
-                    }
-                }
-                currentFrame = idleBitmap
-            }
-            else -> {
-                for (i in 1..currentAnim.frames) {
-                    val t0 = System.currentTimeMillis()
-                    val path = String.format(
-                        Locale.US,
-                        "tom/animations/%s/frame_%03d.webp",
-                        currentAnim.folder,
-                        i
-                    )
-                    val bmp = withContext(Dispatchers.IO) { loadFrameBitmap(context, path) }
-                    if (bmp != null) currentFrame = bmp
-                    val targetMs = 1000L / appSettings.animFps.coerceIn(12, 24)
-                    val dt = System.currentTimeMillis() - t0
-                    if (dt < targetMs) delay(targetMs - dt)
-                }
-                markActive()
-                currentAnim = if (isSpeaking) JamalAnim.TALK else JamalAnim.IDLE
-            }
-        }
-    }
-
     val fieldColors = OutlinedTextFieldDefaults.colors(
         focusedTextColor = GamePalette.TextBrown,
         unfocusedTextColor = GamePalette.TextBrown,
@@ -730,82 +697,104 @@ fun KucingJamalScreen() {
         inactiveTrackColor = GamePalette.TrackBg
     )
 
+    val animSpeedMultiplier = remember(appSettings.animFps) {
+        (appSettings.animFps / 16f).coerceIn(0.75f, 1.50f)
+    }
+
     Box(
         modifier = Modifier
             .fillMaxSize()
             .background(Color.Black)
     ) {
-        // Layer 1: Kucing Jamal Full-Screen + Zona Sentuh (Tap) & Elus (Swipe)
-        currentFrame?.let { bmp ->
-            Image(
-                bitmap = bmp,
-                contentDescription = "Kucing Jamal",
-                contentScale = ContentScale.Crop,
-                modifier = Modifier
-                    .fillMaxSize()
-                    .pointerInput(Unit) {
-                        val touchSlop = viewConfiguration.touchSlop
-                        awaitEachGesture {
-                            val down = awaitFirstDown(requireUnconsumed = false)
-                            val startPos = down.position
-                            var lastPos = startPos
-                            var totalDrag = 0f
-                            var petTriggered = false
+        // Layer 1: Kucing Jamal 3D + Kamar 3D (Google Filament Full-Screen)
+        Jamal3DViewport(
+            idleClipName = dynamicIdleClip,
+            playRequest = animPlayRequest,
+            speedMultiplier = animSpeedMultiplier,
+            onOneShotDone = {
+                scope.launch {
+                    markActive()
+                    if (isSpeaking) {
+                        trigger3DClips(listOf(currentTalkClip()), loopLast = true)
+                    }
+                }
+            },
+            modifier = Modifier.fillMaxSize()
+        )
 
-                            while (true) {
-                                val event = awaitPointerEvent()
-                                val change = event.changes.firstOrNull { it.id == down.id } ?: break
-                                if (!change.pressed) {
-                                    if (!petTriggered && totalDrag < touchSlop) {
-                                        val nx = startPos.x / size.width.toFloat()
-                                        val ny = startPos.y / size.height.toFloat()
-                                        when {
-                                            ny in 0.16f..0.46f -> playAnim(
-                                                JamalAnim.KNOCKOUT,
+        // Layer 1B: Overlay Sentuh (Tap Kepala/Perut/Kaki) & Elus (Swipe) di atas 3D
+        Box(
+            modifier = Modifier
+                .fillMaxSize()
+                .pointerInput(Unit) {
+                    val touchSlop = viewConfiguration.touchSlop
+                    awaitEachGesture {
+                        val down = awaitFirstDown(requireUnconsumed = false)
+                        val startPos = down.position
+                        var lastPos = startPos
+                        var totalDrag = 0f
+                        var petTriggered = false
+
+                        while (true) {
+                            val event = awaitPointerEvent()
+                            val change = event.changes.firstOrNull { it.id == down.id } ?: break
+                            if (!change.pressed) {
+                                if (!petTriggered && totalDrag < touchSlop) {
+                                    val nx = startPos.x / size.width.toFloat()
+                                    val ny = startPos.y / size.height.toFloat()
+                                    when {
+                                        ny in 0.16f..0.46f -> {
+                                            val fallAnim = if ((0..1).random() == 0) {
+                                                JamalAnim3D.KNOCKOUT_1
+                                            } else {
+                                                JamalAnim3D.KNOCKOUT_2
+                                            }
+                                            playAnim3D(
+                                                fallAnim,
                                                 "Woi! Jangan pukul kepala gue!",
                                                 deltaMood = -18
                                             )
-                                            ny in 0.46f..0.72f -> playAnim(
-                                                JamalAnim.STOMACH,
-                                                "Ih apaan sih colek-colek perut!",
-                                                deltaMood = -6
-                                            )
-                                            ny > 0.72f && nx < 0.5f -> playAnim(
-                                                JamalAnim.FOOT_RIGHT,
-                                                "Aw! Kaki kanan gue sakit tau!",
-                                                deltaMood = -8
-                                            )
-                                            ny > 0.72f && nx >= 0.5f -> playAnim(
-                                                JamalAnim.FOOT_LEFT,
-                                                "Heh! Jangan injek kaki kiri!",
-                                                deltaMood = -8
-                                            )
                                         }
-                                    }
-                                    break
-                                }
-
-                                val dx = change.position.x - lastPos.x
-                                val dy = change.position.y - lastPos.y
-                                totalDrag += hypot(dx, dy)
-                                lastPos = change.position
-
-                                if (!petTriggered && totalDrag > maxOf(touchSlop * 2.5f, 55f)) {
-                                    val ny = startPos.y / size.height.toFloat()
-                                    if (ny in 0.16f..0.72f) {
-                                        petTriggered = true
-                                        playAnim(
-                                            JamalAnim.HAPPY_SHORT,
-                                            petLines.random(),
-                                            deltaMood = 15
+                                        ny in 0.46f..0.68f -> playAnim3D(
+                                            JamalAnim3D.STOMACH,
+                                            "Ih apaan sih colek-colek perut!",
+                                            deltaMood = -6
+                                        )
+                                        ny > 0.68f && nx < 0.5f -> playAnim3D(
+                                            JamalAnim3D.FOOT_RIGHT,
+                                            "Aw! Kaki kanan gue sakit tau!",
+                                            deltaMood = -8
+                                        )
+                                        ny > 0.68f && nx >= 0.5f -> playAnim3D(
+                                            JamalAnim3D.FOOT_LEFT,
+                                            "Heh! Jangan injek kaki kiri!",
+                                            deltaMood = -8
                                         )
                                     }
+                                }
+                                break
+                            }
+
+                            val dx = change.position.x - lastPos.x
+                            val dy = change.position.y - lastPos.y
+                            totalDrag += hypot(dx, dy)
+                            lastPos = change.position
+
+                            if (!petTriggered && totalDrag > maxOf(touchSlop * 2.5f, 55f)) {
+                                val ny = startPos.y / size.height.toFloat()
+                                if (ny in 0.16f..0.68f) {
+                                    petTriggered = true
+                                    playAnim3D(
+                                        JamalAnim3D.HAPPY_PURR,
+                                        petLines.random(),
+                                        deltaMood = 15
+                                    )
                                 }
                             }
                         }
                     }
-            )
-        }
+                }
+        )
 
         // Layer 2: Top Game HUD Hijau Limau + Bubble Ucapan Krem
         Column(
@@ -911,7 +900,7 @@ fun KucingJamalScreen() {
                     ) {
                         markActive()
                         stopCurrentSpeech()
-                        currentAnim = JamalAnim.IDLE
+                        returnToIdle3D()
                         statusText = "Iya iya, gue diem deh!"
                     }
                 }
@@ -943,7 +932,7 @@ fun KucingJamalScreen() {
             }
         }
 
-        // Layer 3A: Tombol Aksi Klasik + Makan (Sisi Kiri)
+        // Layer 3A: Tombol Aksi 3D (Sisi Kiri)
         Column(
             verticalArrangement = Arrangement.spacedBy(8.dp),
             modifier = Modifier
@@ -958,47 +947,90 @@ fun KucingJamalScreen() {
                 size = 50.dp,
                 iconSize = 23.dp
             ) {
-                playAnim(
-                    JamalAnim.EAT,
-                    eatLines.random(),
-                    deltaHunger = 30,
-                    deltaMood = 10
-                )
+                if (petStatus.hunger >= 95) {
+                    playAnim3D(
+                        JamalAnim3D.REFUSE_FOOD,
+                        "Gue udah kenyang woi! Jangan dipaksa makan terus!"
+                    )
+                } else {
+                    playAnim3D(
+                        JamalAnim3D.EAT,
+                        eatLines.random(),
+                        deltaHunger = 30,
+                        deltaMood = 10
+                    )
+                }
             }
-            ClassicGameIconButton(context, "button_milk.png", "Susu", GamePalette.Teal, GamePalette.TealShadow) {
-                playAnim(
-                    JamalAnim.DRINK,
+            GameVectorCircleButton(
+                icon = Icons.Filled.LocalCafe,
+                bgColor = GamePalette.Teal,
+                shadowColor = GamePalette.TealShadow,
+                contentDescription = "Minum",
+                size = 50.dp,
+                iconSize = 23.dp
+            ) {
+                playAnim3D(
+                    JamalAnim3D.DRINK,
                     "Hmph, yaudah deh gue minum susunya...",
                     deltaHunger = 18,
                     deltaMood = 8
                 )
             }
-            ClassicGameIconButton(context, "cake.png", "Pai", GamePalette.Orange, GamePalette.OrangeShadow) {
-                playAnim(
-                    JamalAnim.PIE,
-                    "Woi kurang ajar lempar-lempar pai!",
-                    deltaMood = -10
-                )
-            }
-            ClassicGameIconButton(context, "cinele.png", "Simbal", GamePalette.GreenBtn, GamePalette.GreenBtnShadow) {
-                playAnim(
-                    JamalAnim.CYMBAL,
-                    "BERISIK TAU GAK!!",
-                    deltaMood = -10
-                )
-            }
-            ClassicGameIconButton(context, "btngasmask.png", "Kentut", GamePalette.Purple, GamePalette.PurpleShadow) {
-                playAnim(
-                    JamalAnim.FART,
-                    "Bukan gue! Salahin temboknya!",
+            GameVectorCircleButton(
+                icon = Icons.Filled.Sick,
+                bgColor = GamePalette.Purple,
+                shadowColor = GamePalette.PurpleShadow,
+                contentDescription = "Sendawa",
+                size = 50.dp,
+                iconSize = 23.dp
+            ) {
+                playAnim3D(
+                    JamalAnim3D.BURP,
+                    "Bukan gue! Salahin tembok kamarnya!",
                     deltaMood = -4
                 )
             }
-            ClassicGameIconButton(context, "btnprint.png", "Cakar", GamePalette.Red, GamePalette.RedShadow) {
-                playAnim(
-                    JamalAnim.SCRATCH,
-                    "Rasain nih cakaran gue!",
-                    deltaMood = -8
+            GameVectorCircleButton(
+                icon = Icons.Filled.SentimentVeryDissatisfied,
+                bgColor = GamePalette.GreenBtn,
+                shadowColor = GamePalette.GreenBtnShadow,
+                contentDescription = "Muter Mata",
+                size = 50.dp,
+                iconSize = 23.dp
+            ) {
+                playAnim3D(
+                    JamalAnim3D.EYE_ROLL,
+                    "Dih, garing banget sih lu!",
+                    deltaMood = -6
+                )
+            }
+            GameVectorCircleButton(
+                icon = Icons.Filled.MoodBad,
+                bgColor = GamePalette.Blue,
+                shadowColor = GamePalette.BlueShadow,
+                contentDescription = "Cuek",
+                size = 50.dp,
+                iconSize = 23.dp
+            ) {
+                val anim = if ((0..1).random() == 0) JamalAnim3D.SHRUG else JamalAnim3D.SIGH
+                playAnim3D(
+                    anim,
+                    "Bodo amat ah, bukan urusan gue!",
+                    deltaMood = -3
+                )
+            }
+            GameVectorCircleButton(
+                icon = Icons.Filled.Pets,
+                bgColor = GamePalette.Red,
+                shadowColor = GamePalette.RedShadow,
+                contentDescription = "Tarik Ekor",
+                size = 50.dp,
+                iconSize = 23.dp
+            ) {
+                playAnim3D(
+                    JamalAnim3D.TAIL_POKE,
+                    "WOI! Jangan tarik-tarik ekor gue!!",
+                    deltaMood = -12
                 )
             }
         }
@@ -1112,8 +1144,8 @@ fun KucingJamalScreen() {
                     score == 1 -> 0
                     else -> -6
                 }
-                val anim = if (score >= 2) JamalAnim.HAPPY_SHORT else JamalAnim.ANGRY
-                playAnim(anim, comment, speak = true, deltaHunger = -4, deltaMood = moodDelta)
+                val anim = if (score >= 2) JamalAnim3D.HAPPY_PURR else JamalAnim3D.ANGRY
+                playAnim3D(anim, comment, speak = true, deltaHunger = -4, deltaMood = moodDelta)
             }
         )
     }
@@ -1400,7 +1432,7 @@ fun KucingJamalScreen() {
                                     .background(GamePalette.Red)
                                     .clickable {
                                         stopCurrentSpeech()
-                                        currentAnim = JamalAnim.IDLE
+                                        returnToIdle3D()
                                         statusText = "Iya iya, gue diem deh!"
                                     }
                             ) {
@@ -1654,7 +1686,7 @@ fun KucingJamalScreen() {
         }
     }
 
-    // Dialog Option Lengkap (Suara + Pitch + FPS + Notifikasi Tsundere + Cache + Multi API Key)
+    // Dialog Option Lengkap
     if (showSettings) {
         var tempKeys by remember {
             mutableStateOf(GeminiClient.parseApiKeys(apiKeysRaw).joinToString("\n"))
@@ -1667,7 +1699,7 @@ fun KucingJamalScreen() {
         val detectedCount = GeminiClient.parseApiKeys(tempKeys).size
 
         GameDialogCard(
-            title = "Option • Kucing Jamal",
+            title = "Option • Kucing Jamal 3D",
             headerColor = GamePalette.Teal,
             headerShadow = GamePalette.TealShadow,
             onDismiss = { showSettings = false }
@@ -1678,7 +1710,6 @@ fun KucingJamalScreen() {
                     .heightIn(max = 460.dp)
                     .verticalScroll(rememberScrollState())
             ) {
-                // 1. Karakter Suara Gemini
                 Text(
                     text = "KARAKTER SUARA GEMINI",
                     color = GamePalette.TextBrown,
@@ -1707,7 +1738,6 @@ fun KucingJamalScreen() {
 
                 Spacer(Modifier.height(12.dp))
 
-                // 2. Slider Pitch Mode Tirukan
                 Row(
                     horizontalArrangement = Arrangement.SpaceBetween,
                     modifier = Modifier.fillMaxWidth()
@@ -1732,19 +1762,18 @@ fun KucingJamalScreen() {
                     colors = gameSliderColors
                 )
 
-                // 3. Slider Kecepatan Animasi (FPS)
                 Row(
                     horizontalArrangement = Arrangement.SpaceBetween,
                     modifier = Modifier.fillMaxWidth()
                 ) {
                     Text(
-                        text = "KECEPATAN ANIMASI",
+                        text = "KECEPATAN ANIMASI 3D",
                         color = GamePalette.TextBrown,
                         fontSize = 12.sp,
                         fontWeight = FontWeight.ExtraBold
                     )
                     Text(
-                        text = "$tempFps FPS",
+                        text = String.format(Locale.US, "%.2fx", tempFps / 16f),
                         color = GamePalette.TealShadow,
                         fontSize = 12.sp,
                         fontWeight = FontWeight.ExtraBold
@@ -1760,7 +1789,6 @@ fun KucingJamalScreen() {
 
                 Spacer(Modifier.height(6.dp))
 
-                // 4. Notifikasi Pengingat Tsundere (Offline)
                 Row(
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.SpaceBetween,
@@ -1818,7 +1846,6 @@ fun KucingJamalScreen() {
 
                 Spacer(Modifier.height(10.dp))
 
-                // 5. Cache Suara
                 Row(
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.SpaceBetween,
@@ -1856,7 +1883,6 @@ fun KucingJamalScreen() {
 
                 Spacer(Modifier.height(12.dp))
 
-                // 6. Rotasi Multi API Key
                 Text(
                     text = "ROTASI MULTI API KEY",
                     color = GamePalette.TextBrown,
@@ -1907,7 +1933,7 @@ fun KucingJamalScreen() {
                 }
                 Spacer(Modifier.height(4.dp))
                 Text(
-                    text = "Versi v${BuildConfig.VERSION_NAME}",
+                    text = "Versi v${BuildConfig.VERSION_NAME} (3D Filament)",
                     color = GamePalette.TextBrownSoft,
                     fontSize = 11.sp
                 )
@@ -1967,27 +1993,5 @@ fun KucingJamalScreen() {
                 }
             }
         }
-    }
-}
-
-@Composable
-private fun ClassicGameIconButton(
-    context: Context,
-    fileName: String,
-    desc: String,
-    bgColor: Color,
-    shadowColor: Color,
-    onClick: () -> Unit
-) {
-    val icon = remember(fileName) { loadUiIcon(context, fileName) }
-    if (icon != null) {
-        GameImageCircleButton(
-            bitmap = icon,
-            bgColor = bgColor,
-            shadowColor = shadowColor,
-            contentDescription = desc,
-            size = 50.dp,
-            onClick = onClick
-        )
     }
 }
