@@ -67,6 +67,9 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.core.content.ContextCompat
 import androidx.core.content.FileProvider
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
+import androidx.lifecycle.compose.LocalLifecycleOwner
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
@@ -188,6 +191,7 @@ private fun preparePrPhotoFromUri(context: Context, uri: Uri): PreparedPrPhoto? 
 @Composable
 fun KucingJamalScreen() {
     val context = LocalContext.current
+    val lifecycleOwner = LocalLifecycleOwner.current
     val scope = rememberCoroutineScope()
     val prefs = remember { context.getSharedPreferences("jamal_prefs", Context.MODE_PRIVATE) }
 
@@ -223,6 +227,7 @@ fun KucingJamalScreen() {
     var mimicJob by remember { mutableStateOf<Job?>(null) }
     var ttsErrorBanner by remember { mutableStateOf<String?>(null) }
     var lastInteractionAt by remember { mutableLongStateOf(System.currentTimeMillis()) }
+    var isAppInForeground by remember { mutableStateOf(true) }
 
     // Status Pop-Up Balon Ucapan
     var showSpeechPopup by remember { mutableStateOf(true) }
@@ -334,7 +339,7 @@ fun KucingJamalScreen() {
             val idleMs = System.currentTimeMillis() - lastInteractionAt
             val overlayOpen = showChat || showSettings || showMemoryDialog ||
                 showQuizDialog || showPhotoSourceDialog || pendingPrPhoto != null
-            if (idleMs >= 20_000L && !isBusy && !isSpeaking && !isListening && !isMimicRecording && !overlayOpen) {
+            if (isAppInForeground && idleMs >= 20_000L && !isBusy && !isSpeaking && !isListening && !isMimicRecording && !overlayOpen) {
                 lastInteractionAt = System.currentTimeMillis()
                 if ((0..1).random() == 0) {
                     showPopupCaption("Hooaam... ngantuk gue dicuekin mulu.")
@@ -376,7 +381,7 @@ fun KucingJamalScreen() {
         voiceOverride: String? = null,
         onDone: (() -> Unit)? = null
     ) {
-        if (!hasValidKeys() || text.isBlank()) {
+        if (!isAppInForeground || !hasValidKeys() || text.isBlank()) {
             onDone?.invoke()
             return
         }
@@ -386,6 +391,11 @@ fun KucingJamalScreen() {
             val res = GeminiClient.synthesizeVoiceCached(context, apiKeysRaw, text, chosenVoice)
             if (delayMs > 0L) delay(delayMs)
             res.onSuccess { pcm ->
+                if (!isAppInForeground) {
+                    isSpeaking = false
+                    returnToIdle3D()
+                    return@onSuccess
+                }
                 ttsErrorBanner = null
                 isSpeaking = true
                 showSpeechPopup = true
@@ -419,13 +429,15 @@ fun KucingJamalScreen() {
         }
         trigger3DClips(anim.clips, loopLast = anim.loopLast)
         if (caption != null) showPopupCaption(caption)
-        anim.sound?.let { soundName ->
-            soundIds[soundName]?.let { id ->
-                soundPool.play(id, 1f, 1f, 1, 0, 1f)
+        if (isAppInForeground) {
+            anim.sound?.let { soundName ->
+                soundIds[soundName]?.let { id ->
+                    soundPool.play(id, 1f, 1f, 1, 0, 1f)
+                }
             }
-        }
-        if (speak && caption != null) {
-            speakBubble(caption, delayMs = if (anim.sound != null) 350L else 0L)
+            if (speak && caption != null) {
+                speakBubble(caption, delayMs = if (anim.sound != null) 350L else 0L)
+            }
         }
     }
 
@@ -534,6 +546,10 @@ fun KucingJamalScreen() {
             isMimicRecording = false
 
             res.onSuccess { pitchedPcm ->
+                if (!isAppInForeground) {
+                    returnToIdle3D()
+                    return@onSuccess
+                }
                 updateStats(deltaMood = 4)
                 showPopupCaption("Hehe, dengerin suara lu sendiri nih!")
                 isSpeaking = true
@@ -604,6 +620,34 @@ fun KucingJamalScreen() {
             stopCurrentSpeech()
             soundPool.release()
             speechRecognizer?.destroy()
+        }
+    }
+
+    // Jeda total karakter & hentikan semua suara saat pengguna keluar / meminimalkan aplikasi
+    DisposableEffect(lifecycleOwner) {
+        val observer = LifecycleEventObserver { _, event ->
+            when (event) {
+                Lifecycle.Event.ON_PAUSE, Lifecycle.Event.ON_STOP -> {
+                    isAppInForeground = false
+                    stopCurrentSpeech()
+                    if (isListening) {
+                        runCatching { speechRecognizer?.cancel() }
+                        isListening = false
+                    }
+                    runCatching { soundPool.autoPause() }
+                    returnToIdle3D()
+                }
+                Lifecycle.Event.ON_RESUME -> {
+                    isAppInForeground = true
+                    runCatching { soundPool.autoResume() }
+                    markActive()
+                }
+                else -> Unit
+            }
+        }
+        lifecycleOwner.lifecycle.addObserver(observer)
+        onDispose {
+            lifecycleOwner.lifecycle.removeObserver(observer)
         }
     }
 

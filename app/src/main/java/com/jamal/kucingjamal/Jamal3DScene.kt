@@ -112,6 +112,15 @@ private class Jamal3DController(private val context: Context) {
     private var listenEarEntity: Int = 0
     private var listenBlend: Float = 0f
 
+    // Mesh rongga mulut/gigi/lidah (Object_122) disembunyikan saat mulut tertutup agar tidak menembus dagu
+    private var mouthMeshEntity: Int = 0
+    private var isMouthMeshVisible: Boolean = true
+    private val closedMouthClips = setOf(
+        "breathingl", "happyl", "hungryl", "sleepyl", "listenl",
+        "swipepurrsl", "reactioneyerolla", "reactionsighsa",
+        "shouldershrugl", "blinkad", "blinkah", "blinkas"
+    )
+
     private var isActive = false
     private var isDestroyed = false
     private var lastFrameNanos = 0L
@@ -443,6 +452,12 @@ private class Jamal3DController(private val context: Context) {
         }
         scene.addEntities(asset.entities)
 
+        mouthMeshEntity = asset.getFirstEntityByName("Object_122")
+            .takeIf { it != 0 }
+            ?: asset.renderableEntities.getOrNull(2)
+            ?: 0
+        setMouthMeshVisible(false)
+
         snapshotRestPose(asset)
         resolveListenBones(asset)
 
@@ -467,6 +482,16 @@ private class Jamal3DController(private val context: Context) {
             animator.applyAnimation(currentClipIndex, 0f)
             setupTrackingInIdlePose(asset)
             animator.updateBoneMatrices()
+        }
+    }
+
+    private fun setMouthMeshVisible(visible: Boolean) {
+        if (mouthMeshEntity == 0 || isMouthMeshVisible == visible) return
+        isMouthMeshVisible = visible
+        if (visible) {
+            scene.addEntity(mouthMeshEntity)
+        } else {
+            scene.removeEntity(mouthMeshEntity)
         }
     }
 
@@ -866,6 +891,9 @@ private class Jamal3DController(private val context: Context) {
                 }
                 animator.applyAnimation(currentClipIndex, clampedTime)
             }
+
+            val shouldShowMouth = shouldLayerCurrent && !closedMouthClips.contains(clipName.lowercase())
+            setMouthMeshVisible(shouldShowMouth)
 
             stabilizeRootPosition(asset)
             if (listenBlend > 0.001f) {
